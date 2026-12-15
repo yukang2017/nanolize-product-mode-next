@@ -1,0 +1,1347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nanolize 产物模式的下一步：实现记录</title>
+<meta name="description" content="nanolize 产物模式下一步的实现记录：肉眼一致成为默认的验收，默认只验证一条成片命令的一个尺寸，加上跨单元去重和行级覆盖。记录方案整理出的问题、改了什么和怎么改的、端到端验证的情况、修改之后的样子，以及和方案不一样的地方。">
+<style>
+/* Layout: one reading column, the same sheet as the plan page of this series. Conclusion first, then the problems, the changes by package, the end-to-end runs, what a user sees now, and the records (departures, faults found, decisions, the incident). */
+:root {
+  --bg: #f4f6f9; --card: #fcfcfb; --ink: #14171c; --ink-2: #474e5c; --ink-3: #6b7281;
+  --line: #dde1e8; --accent: #2a78d6; --accent-soft: #dfeafa;
+  --good-ink: #0b6b0b; --warn-ink: #7a5200; --crit-ink: #a52727;
+  --good-bg: #e4f5e4; --warn-bg: #fdf1d3; --crit-bg: #fbe3e3; --warn: #fab219;
+  --font-body: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-head: "Space Grotesk", Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111315; --card: #1a1a19; --ink: #eceef1; --ink-2: #c0c5ce; --ink-3: #959cab;
+    --line: #2f333a; --accent: #5a9cec; --accent-soft: #162c47;
+    --good-ink: #7fd67f; --warn-ink: #f3c458; --crit-ink: #f08d8d;
+    --good-bg: #12301a; --warn-bg: #3a2d0c; --crit-bg: #3b1a1a; --warn: #c98500;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111315; --card: #1a1a19; --ink: #eceef1; --ink-2: #c0c5ce; --ink-3: #959cab;
+  --line: #2f333a; --accent: #5a9cec; --accent-soft: #162c47;
+  --good-ink: #7fd67f; --warn-ink: #f3c458; --crit-ink: #f08d8d;
+  --good-bg: #12301a; --warn-bg: #3a2d0c; --crit-bg: #3b1a1a; --warn: #c98500;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.7; }
+.page { max-width: 1000px; margin: 0 auto; padding-block: 36px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 44px; }
+header { display: flex; flex-direction: column; gap: 12px; }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; color: var(--ink-3); }
+h1 { font-family: var(--font-head); font-weight: 600; font-size: clamp(25px, 4.2vw, 36px); line-height: 1.28; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--font-head); font-weight: 600; font-size: 22px; line-height: 1.3; margin: 0; text-wrap: balance; }
+h3 { font-size: 16px; font-weight: 600; margin: 0; line-height: 1.45; }
+h4 { font-size: 14px; font-weight: 600; margin: 4px 0 0; line-height: 1.45; color: var(--ink-2); }
+p { margin: 0; max-width: 72ch; }
+a { color: var(--accent); }
+.lede { font-size: 16.5px; color: var(--ink-2); max-width: 72ch; }
+code, .mono { font-family: var(--font-mono); font-size: .86em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; color: var(--ink-2); }
+.meta b { font-weight: 500; color: var(--ink-3); }
+
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 500; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.pill.good { background: var(--good-bg); color: var(--good-ink); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.pill.crit { background: var(--crit-bg); color: var(--crit-ink); }
+.pill.plain { background: var(--accent-soft); color: var(--ink); }
+.tag { display: inline-block; font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; white-space: nowrap; line-height: 1.6; }
+
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--ink-3); font-size: 12.5px; white-space: nowrap; vertical-align: bottom; }
+tr:last-child td { border-bottom: 0; }
+td.id { font-family: var(--font-head); font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td small { color: var(--ink-3); font-size: 12px; display: block; margin-top: 3px; line-height: 1.5; }
+.sub { font-size: 13px; color: var(--ink-3); max-width: 80ch; }
+
+ul.plain { margin: 0; padding-left: 1.15em; display: flex; flex-direction: column; gap: 8px; max-width: 76ch; }
+ol.plain { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 8px; max-width: 76ch; }
+
+footer { font-size: 12.5px; color: var(--ink-3); border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+footer p { max-width: 86ch; }
+
+.panel > p { max-width: 82ch; }
+section { scroll-margin-top: 12px; }
+td .pill { margin-bottom: 2px; }
+td small { max-width: 70ch; }
+pre.code { margin: 0; padding: 12px 14px; background: var(--accent-soft); border-radius: 8px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; white-space: pre; max-width: 100%; }
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+table.fixed { table-layout: fixed; }
+table.fixed th { white-space: normal; }
+table.fixed td { min-width: 0 !important; overflow-wrap: anywhere; }
+table.fixed td.id { white-space: normal; }
+table.c2 th:nth-child(1) { width: 24%; } table.c2 th:nth-child(2) { width: 76%; }
+table.c3 { min-width: 760px; } table.c3 th:nth-child(1) { width: 18%; } table.c3 th:nth-child(2) { width: 41%; } table.c3 th:nth-child(3) { width: 41%; }
+table.c3b { min-width: 760px; } table.c3b th:nth-child(1) { width: 26%; } table.c3b th:nth-child(2) { width: 37%; } table.c3b th:nth-child(3) { width: 37%; }
+table.c3t { min-width: 760px; } table.c3t th:nth-child(1) { width: 34%; } table.c3t th:nth-child(2) { width: 66%; }
+table.c4 { min-width: 860px; } table.c4 th:nth-child(1) { width: 16%; } table.c4 th:nth-child(2) { width: 28%; } table.c4 th:nth-child(3) { width: 28%; } table.c4 th:nth-child(4) { width: 28%; }
+table.c4n { min-width: 820px; } table.c4n th:nth-child(1) { width: 5%; } table.c4n th:nth-child(2) { width: 27%; } table.c4n th:nth-child(3) { width: 34%; } table.c4n th:nth-child(4) { width: 34%; }
+table.c4s { min-width: 860px; } table.c4s th:nth-child(1) { width: 12%; } table.c4s th:nth-child(2) { width: 34%; } table.c4s th:nth-child(3) { width: 22%; } table.c4s th:nth-child(4) { width: 32%; }
+table.c5e { min-width: 1080px; } table.c5e th:nth-child(1) { width: 16%; } table.c5e th:nth-child(2) { width: 21%; } table.c5e th:nth-child(3) { width: 21%; } table.c5e th:nth-child(4) { width: 20%; } table.c5e th:nth-child(5) { width: 22%; }
+table.c5f { min-width: 1080px; } table.c5f th:nth-child(1) { width: 4%; } table.c5f th:nth-child(2) { width: 25%; } table.c5f th:nth-child(3) { width: 25%; } table.c5f th:nth-child(4) { width: 21%; } table.c5f th:nth-child(5) { width: 25%; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.two > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ladder { display: flex; flex-direction: column; gap: 8px; }
+.rung { display: grid; grid-template-columns: 9.5em 1fr; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--card); font-size: 13.5px; }
+.rung b { font-family: var(--font-head); }
+.rung .when { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); display: block; }
+.rung.new { border-color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 560px) { .rung { grid-template-columns: 1fr; } }
+
+ul.plain.wide { max-width: none; }
+.nodata { color: var(--ink-3); }
+table.c7r { min-width: 900px; } table.c7r th:nth-child(1) { width: 16%; } table.c7r th:nth-child(2) { width: 11%; } table.c7r th:nth-child(3) { width: 15%; } table.c7r th:nth-child(4) { width: 20%; } table.c7r th:nth-child(5) { width: 15%; } table.c7r th:nth-child(6) { width: 9%; } table.c7r th:nth-child(7) { width: 14%; }
+/* Phone width: a table keeps a readable width and scrolls sideways inside its .scroll wrapper instead of being squeezed into rows several screens tall. Every table of the page stands in a .scroll wrapper. Fixed-layout tables keep the widths of their own class; the cap on the first column is for the two tables without fixed layout. */
+@media (max-width: 720px) {
+  .scroll table { min-width: 860px; }
+  .scroll table.c2 { min-width: 600px; }
+  .scroll table.c3, .scroll table.c3b, .scroll table.c3t { min-width: 760px; }
+  .scroll table.c4n { min-width: 820px; }
+  .scroll table.c5e, .scroll table.c5f { min-width: 1080px; }
+  .scroll table.c7r { min-width: 1040px; }
+  .scroll table:not(.fixed) th:first-child, .scroll table:not(.fixed) td:first-child { max-width: 220px; white-space: normal; }
+}
+
+.draft { border-color: var(--warn); background: var(--warn-bg); color: var(--warn-ink); }
+.draft b { color: inherit; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="eyebrow">NANOLIZE · 产物模式 · 进一步压缩 · 实现记录 · 2026-12-15（世界协调时）</div>
+  <h1>肉眼一致成为默认，只验证一个尺寸，加上跨单元去重和行级覆盖：产物模式下一步的实现记录</h1>
+  <p class="lede">这一页是<a href="../nanolize-product-mode-plan-2/">修改方案（第三版）</a>的结果。方案页上请您确认的五处，您都按建议确认了，并要求按方案修改 nanolize 主分支最新的代码：中途需要决定的事由我决定并做好记录，完成后给一个新的分支、一个拉取请求和这一页。下面依次是：方案整理出的四个问题；改了什么、怎么改的；端到端验证的情况；修改之后用起来是什么样；然后是几份记录：和方案不一样的地方、发现了但这次没改的缺陷、替您做的决定、过程中出的事、评审发现了什么、肉眼一致这一档的已知限制、留给您定的事。</p>
+  <div class="meta">
+    <span><b>改的是</b> 主分支 <code>903de3b5</code><!-- src: BRIEF.md §2 -->（已合并的产物模式）之上的新分支 <code>claude/product-mode-next</code>，私有仓库的 PR #110</span>
+    <span><b>状态</b> 分支和拉取请求已交付，自动检查全部通过；Blender 的运行和 C++ 小样（都在最终提交上）、那部影片宽的一份（在它自己的提交上）还在计算节点上进行，结束后这一页会更新<!-- src: STATE.md 23:07, 23:10 --></span>
+    <span><b>数字的来源</b> 每个数字后面都有一条看不见的注释，写明它来自哪一份工作记录</span>
+  </div>
+</header>
+
+<section id="summary">
+  <h2>结论</h2>
+  <div class="panel">
+    <ul class="plain wide">
+      <li><b>交付了什么。</b>方案的四件事（默认肉眼一致、默认只验证一个尺寸、跨单元去重、行级覆盖）都在分支 <code>claude/product-mode-next</code> 里：私有仓库的 PR #110，最终提交 <code>617ed920</code>。自动检查在最终提交上全部通过：每个 Python 版本 11,234 个测试，JavaScript 639 个（第 12 节）。<!-- src: STATE.md 22:00, 23:07, 23:18 --></li>
+      <li><b>默认行为变了。</b>不写选项时：肉眼一致，只验证一条成片命令的一个尺寸；写 <code>accept=exact sizes=all</code> 回到原来的行为。肉眼一致只对“帧先存成图片文件、再交给编码器”的项目生效，别的项目照旧（第 4 节）。</li>
+      <li><b>真实运行显示了什么。</b>八次真实运行交付了，交付的代码渲染出的画面都和原版逐帧相同，八次都在 nanolize 之外复核过；其中三次在最终提交上，三次里两次按肉眼一致封存。见下面的“真实运行一览”。</li>
+      <li><b>还没有显示的。</b>还没有一次“在上限之内、但不相同”的交付；Blender 还没有一次走到交付（一次内存不够，一次被机房的维护切断，最终提交上新开的一次正在进行）；影片宽的一份继续之后还没有交付（第 3 节）。</li>
+      <li><b>合并之后的整体评审。</b>36 处发现：22 处已改、在最终提交上运行核对过，9 处已改、只读过代码，5 处写明不改；其中一处是所有测试都没发现的（第 9 节）。<!-- src: logs/integration-review-1.md, "The three lists, on the cut" (22:02) --></li>
+      <li><b>留给您定的。</b>合并；公开的报告带不带成片的画面；被放宽的上限要不要封顶；主分支的几处缺陷改不改；另有四件小的（第 11 节）。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>真实运行一览</h3>
+    <div class="scroll"><table class="fixed c7r">
+      <thead><tr><th>项目</th><th>在哪个提交上</th><th>要求 → 封存的验收方式</th><th>结果</th><th>交付的代码 / 渲染需要的代码</th><th>用时（请求到交付）</th><th>在 nanolize 之外复核</th></tr></thead>
+      <tbody>
+        <tr><td class="id">C++ 小样<small>主分支上的对照</small></td><td>主分支 <code>903de3b5</code></td><td>没有这个选项 → 逐帧相同</td><td><span class="pill good">已交付</span><br>5 条命令的成片都和原版相同</td><td>15,054 / 37,335 token，40.3%</td><td>58 分 46 秒</td><td>相同：成片的摘要，解码后的 144 帧<!-- src: logs/cluster-report.md §3 --></td></tr>
+        <tr><td class="id">仓库自带的例子，Codex 主持<small>主分支上的对照</small></td><td>主分支 <code>903de3b5</code></td><td>没有这个选项 → 逐帧相同</td><td><span class="pill good">已交付</span><br>1 条命令和 2 个隐藏取值都和原版相同</td><td>1,092 / 1,613 token，67.7%</td><td>6 分 47 秒</td><td>相同：成片的摘要，48 帧，声音<!-- src: logs/cluster-report.md §4 --></td></tr>
+        <tr><td class="id">C++ 小样<small>和第一行是同一句请求</small></td><td>中间提交 <code>1119643f</code><small>只有选项和行级覆盖两部分</small></td><td>肉眼一致（默认）→ 逐帧相同<small>这个提交还没有肉眼一致这一档，要求了也一律按逐帧相同</small></td><td><span class="pill good">已交付</span><br>主机只声明 1 条命令，成片和原版相同</td><td>14,672 / 37,335 token，39.3%<small>声明不同，和第一行不能直接相比</small></td><td>29 分 23 秒</td><td>相同：同一个成片文件<!-- src: logs/cluster-report.md, Run table #3, §4a --></td></tr>
+        <tr><td class="id">浏览器页面<small>120 帧</small></td><td>分支上较早的提交 <code>78c5233d</code></td><td>肉眼一致（默认）→ 逐帧相同<small>进程记录跟不到浏览器用的一种内核接口</small></td><td><span class="pill good">已交付</span><br>成片和抽帧两条命令都和原版相同</td><td>589,809 / 592,234 token，99.59%<small>按改正后的规则重算的。作者能改的两个文件：26,347 / 28,772，91.6%。这次运行自己记的体积是错的（第 3 节）</small></td><td>1 小时 49 分 18 秒</td><td>相同：成片（120 帧）和抽帧（30 帧）两个输出<!-- src: logs/cluster-report.md §5.2; logs/size-fault/finding.md §4; STATE.md 23:10 --></td></tr>
+        <tr><td class="id">影片忠实的一份<small>那部 C++ 影片的节选：5 个镜头，代码不改</small></td><td>中间提交 <code>8639d340</code><small>主分支加去重的第一部分</small></td><td>没有这个选项 → 逐帧相同</td><td><span class="pill good">已交付</span><br>被维护切断，在登录用的机器上继续。六次比较都和原版相同；找到 1 组重复段落，留下</td><td>125,136 / 171,717 token，72.9%<small>不全是去重的效果（第 2 节 D）</small></td><td>3 小时 18 分 52 秒<small>其中 24 分钟是中断和等待</small></td><td>相同：成片（528 帧，声音）和抽帧（30 帧）逐字节相同<!-- src: logs/dedup-report.md, "The real job's delivery"; logs/cluster-report.md §4a; STATE.md 22:46 --></td></tr>
+        <tr><td class="id">小图片项目，Claude 主持<small>48 帧先存成图片再编码</small></td><td>最终提交 <code>617ed920</code></td><td>肉眼一致（默认）→ 肉眼一致</td><td><span class="pill good">已交付</span><br>每一帧都和原版相同，没有用到上限</td><td>772 / 1,660 token，46.5%</td><td>8 分 54 秒</td><td>接受：图片相同，成片相同<!-- src: logs/cluster-report.md §7.1 --></td></tr>
+        <tr><td class="id">仓库自带的例子，Codex 主持<small>在登录用的机器上</small></td><td>最终提交 <code>617ed920</code></td><td>肉眼一致（默认）→ 逐帧相同<small>画面不是以图片文件交给编码器的</small></td><td><span class="pill good">已交付</span><br>主机自己只声明 1 条命令，成片和原版相同</td><td>1,031 / 1,613 token，63.9%</td><td>5 分 55 秒</td><td>相同：48 帧，声音<!-- src: logs/cluster-report.md §7.2 --></td></tr>
+        <tr><td class="id">小图片项目，Codex 主持<small>同一个项目，在登录用的机器上</small></td><td>最终提交 <code>617ed920</code></td><td>肉眼一致（默认）→ 肉眼一致</td><td><span class="pill good">已交付</span><br>每一帧都和原版相同，没有用到上限</td><td>792 / 1,660 token，47.7%</td><td>6 分 42 秒</td><td>接受（判了两次）：图片相同，成片相同<!-- src: logs/cluster-report.md §7.3; STATE.md 23:02, 23:07 --></td></tr>
+        <tr><td class="id">影片宽的一份<small>同一部影片的节选：9 个镜头的变体</small></td><td>分支上较早的提交 <code>b33b41b9</code></td><td>肉眼一致（默认）→ 逐帧相同<small>渲染的记录里没有单独的编码步骤</small></td><td><span class="pill warn">正在进行</span><br>21:58 被机房的维护切断，停在重复段落那一层（25 组，还没有一组的结论）；23:05:54 在计算节点上继续，结束后这一页会更新<!-- src: STATE.md 23:10 --></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: logs/dedup-report.md, The wide film at the cut --></td></tr>
+        <tr><td class="id">Blender 镜头的片段<small>24 帧，第一次</small></td><td>分支上较早的提交 <code>78c5233d</code></td><td>肉眼一致（默认）→ 肉眼一致</td><td><span class="pill crit">没有交付</span><br>21:43 因为内存不够被终止：三个作者同时各渲染一次。到那时第一个候选和原版相同</td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: logs/cluster-report.md §6; logs/integration-review-1.md I-36 --></td></tr>
+        <tr><td class="id">Blender 镜头的片段<small>48 帧</small></td><td>分支上较早的提交 <code>c6342cf0</code></td><td>肉眼一致（默认）→ 肉眼一致</td><td><span class="pill crit">没有交付</span><br>21:58 被维护切断：刚封存，还没有调用作者。不再继续</td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: STATE.md 22:00; DECISIONS.md D-lead-27 --></td></tr>
+        <tr><td class="id">Blender 镜头的片段<small>24 帧，重开</small></td><td>最终提交 <code>617ed920</code></td><td>肉眼一致（默认）→ <span class="nodata">没有数据</span></td><td><span class="pill warn">正在进行</span><br>正在计算节点上进行（开始于 23:02:54），结束后这一页会更新<!-- src: STATE.md 23:07 --></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: DECISIONS.md D-lead-26, D-lead-27 --></td></tr>
+        <tr><td class="id">C++ 小样，Claude 主持</td><td>最终提交 <code>617ed920</code></td><td>肉眼一致（默认）→ 逐帧相同<small>写出成片的那一步不能单独重新运行</small></td><td><span class="pill warn">正在进行</span><br>正在计算节点上进行（开始于 23:04:06），结束后这一页会更新。和第一行同一句请求、同样的处理器数；主机自己只声明 1 条命令</td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: STATE.md 23:07, 23:10; logs/cluster-report.md §4a (the reason on the final commit), §7.4 --></td></tr>
+        <tr><td class="id">C++ 小样，Claude 主持，Codex 当作者</td><td>最终提交 <code>617ed920</code></td><td><span class="nodata">没有数据</span></td><td><span class="pill warn">还没有开始</span><br>排在上一行那一次之后；结束后这一页会更新</td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span></td><td><span class="nodata">没有数据</span><!-- src: logs/cluster-report.md §7.4 --></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">“渲染需要的代码”指构建和渲染读到的那些文件，单位是 token。“中间提交”指各部分交付之前、在它们自己的分支上跑的真实运行，不是最终分支。表里的状态是世界协调时 23:23 的（记录读到 23:18）。每次运行的细节、维护切断的经过、体积数字那处缺陷和去重那一层占多少，都在第 3 节和第 2 节 D。</p>
+  </div>
+
+  <div class="panel">
+    <h3>修改前和修改后</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>看什么</th><th>修改前（主分支 <code>903de3b5</code>）</th><th>修改后（<code>claude/product-mode-next</code>）</th></tr></thead>
+      <tbody>
+        <tr><td><b>不写选项时，成片按什么验收</b></td><td>逐帧相同；原版自己渲染两次就不一样时自动用容差</td><td>肉眼一致；帧不先存成图片的项目仍按修改之前的办法（逐帧相同，或者容差），结果第一行写明原因</td></tr>
+        <tr><td><b>不写选项时，验证哪些命令和尺寸</b></td><td>文档里的每个尺寸各一条成片命令，加一条小尺寸命令和隐藏取值</td><td>一条成片命令，一个尺寸</td></tr>
+        <tr><td><b>C++ 小样：主机声明了几条命令，一共比较几条</b></td><td>主机声明了 3 条命令和一个宽度的取值范围（31 个值），作业另抽 2 个隐藏取值，一共比较 5 条命令。<!-- src: logs/cluster-report.md §3 --></td><td><b>中间提交：</b>主机只声明 1 条命令，没有取值范围。<!-- src: logs/cluster-report.md §4a --><br><b>最终分支：</b>主机自己只声明 1 条命令（主分支那次的主机声明了 3 条）。这次运行正在计算节点上进行（开始于 23:04:06），结束后这一页会更新。<!-- src: STATE.md 23:07, 23:10 --></td></tr>
+        <tr><td><b>C++ 小样：冻结（把原版渲染出来封存）用时</b></td><td>12 分 53 秒<!-- src: logs/cluster-report.md §3 --></td><td><b>中间提交：</b>3 分 27 秒<!-- src: logs/lines-report.md §6; logs/cluster-report.md §4a (19:12:29 to 19:15:56) --><br><b>最终分支：</b>还没有读到。这次运行正在计算节点上进行（开始于 23:04:06），结束后这一页会更新。<!-- src: STATE.md 23:07, 23:10 --></td></tr>
+        <tr><td><b>C++ 小样：作者拿到的“哪些代码没运行”</b></td><td>“0 个文件里有 0 个函数没运行，10 个文件说不了什么”<!-- src: logs/cluster-report.md §3 --></td><td><b>中间提交：</b>“6 个文件里的 80 个函数、8 个文件里的 28 段行没有运行，3 个文件说不了什么”；数了 1,600 行，其中 873 行没运行（54.6%）<!-- src: logs/lines-report.md §6 --><br><b>最终分支：</b>还没有读到。这次运行正在计算节点上进行（开始于 23:04:06），结束后这一页会更新。<!-- src: STATE.md 23:07, 23:10 --></td></tr>
+        <tr><td><b>影片的节选：跨单元重复的段落，找到几组，留下几组</b></td><td>没有这一层</td><td><b>忠实的一份（中间提交）：</b>找到 1 组，留下 1 组，两个文件 79,816 → 53,989 token<!-- src: logs/dedup-report.md, The real run, "The real job's delivery" --><br><b>宽的一份：</b>找到 25 组，还没有任何一组的结论（被维护切断）：23:05:54 在计算节点上继续，20 个作者会话 23:07:16 起重新在跑；结束后这一页会更新。<!-- src: STATE.md 23:10 --></td></tr>
+        <tr><td><b>改动的规模：文件数，增加和删除的行数</b></td><td>不适用</td><td>和主分支 <code>903de3b5</code> 相比：117 个文件，增加 29,094 行，删除 971 行。其中源码 40 个文件（+9,032 −549，6 个是新文件），测试 59 个文件（+18,847 −221），文档和技能 16 个文件（+1,050 −200）。124 个提交，其中 94 个不是合并提交。<!-- src: a read-only git diff (stat form) and a commit count between 903de3b5 and 617ed920, run for this page --></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">每次真实运行的验收方式、交付的代码占多少、用时，在上面的“真实运行一览”里；这张表只留那张表没有的几行。</p>
+  </div>
+</section>
+
+<section id="problems">
+  <h2>1. 这次要解决的问题</h2>
+  <p>产物模式是给“目的是渲染一段视频”的仓库用的：重写后的代码只要渲染出同样的成片，别的都可以删。方案整理出四个问题。下面每一个写的是主分支（<code>903de3b5</code>）上的样子和依据；怎么改的在第 2 节。</p>
+
+  <div class="panel">
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>问题</th><th>主分支上是什么样</th><th>依据</th></tr></thead>
+      <tbody>
+        <tr><td><b>一、只有“逐帧相同”这一档</b><small>方案：肉眼一致作为默认，逐帧相同作为可选</small></td><td>成片解码后的每一帧、每一段声音、每一个时间戳都要和原版相同。原版自己渲染两次就不一样时，自动改用“容差”（候选离原版的距离不超过原版几次渲染之间的距离）。没有“看起来一样就行”这一档；量差异的代码也只接受两个视频文件，量不了编码之前的画面。作者因此不能改变浮点运算的顺序、换数学函数、去掉看不出来的细节。</td><td>那部约两分钟的 C++ 影片上，一次完整的作业只把渲染需要的代码减到 83.5%<!-- src: plan page, lede and §1 -->（757,909 → 632,582 token<!-- src: plan page §1 -->）。方案页的快速验证里，放宽到肉眼一致在光线追踪的 Blender 镜头上多换来原版的 11.2%<!-- src: plan page, 实验结论 B -->，在光栅化的 C++ 小样上约 0.5%<!-- src: plan page, 实验结论 B -->；而且上限必须量在编码器之前的画面上，量在编码后的成片上就等于逐帧相同。</td></tr>
+        <tr><td><b>二、验证的尺寸多</b><small>方案：默认只验证一个尺寸</small></td><td>发起运行的会话（下面叫“主机”）按技能的说明，给文档里的每个尺寸各声明一条成片命令；有缩小的形式就再声明一条小尺寸命令；参数有取值范围就声明出来，由作业抽几个对作者保密的“隐藏取值”。冻结时每一条各渲染两次，交付前每一条都要比较。</td><td>那部影片上一次作业每轮完整验证渲染四个尺寸，成片那一个只占这四个尺寸渲染时间的 35%<!-- src: plan page §1 -->，冻结用了 84 分钟<!-- src: plan page §1 -->。这次在主分支上跑的对照（C++ 小样）：主机自己声明了 3 条命令<!-- src: logs/cluster-report.md §3 -->和一个宽度的取值范围，冻结时 5 条命令<!-- src: logs/cluster-report.md §3 -->各渲染两次，用了 12 分 53 秒<!-- src: logs/cluster-report.md §3 -->。</td></tr>
+        <tr><td><b>三、跨单元的重复段落没人能合并</b><small>方案：跨单元去重</small></td><td>代码按程序分成“单元”，一个作者（被调用来精简代码的模型会话）只能写自己单元的文件，写别的单元的文件会被拒绝（<code>product_other_unit</code>）。机械的合并只认“整个文件逐字节相同”的副本（<code>merge_identical_files</code>）。几个场景程序之间整段复制、再各自修改的代码，谁也合并不了。</td><td>那部影片的原版里，连续 6 行以上、在另一个单元里也出现的段落占 33.5% 的字符<!-- src: plan page §1 -->，每段只留一份可省 17.7%<!-- src: plan page §1 -->。这次在宽的一份（9 个镜头的变体）上用新写的程序重新量：149 个文件、1,054,994 个字符里有 500,454 个是重复的，每段只留一份最多可省 258,188 个字符，约 129,003 token，是这些文件 token 的 24.1%。<!-- src: logs/dedup-report.md, Numbers, the table -->这是找重复的程序看到的量，不是作者合并之后的结果。</td></tr>
+        <tr><td><b>四、“哪些代码用不到”的提示太粗，常常是空的</b><small>方案：行级覆盖</small></td><td>提示只到函数一级；只认搜索路径上的 GNU 编译器和 Python。构建脚本写了编译器完整路径的项目、用 Clang 的项目、用 Node 的项目都没有提示。量的还是小尺寸命令，不是成片命令。</td><td>那部影片的 240 个文件里，有 227 个什么都说不了<!-- src: plan page §1 -->。这次在主分支上跑的对照：C++ 小样用 Clang 编译，主分支告诉作者的是“0 个文件里有 0 个函数没运行，10 个文件说不了什么”<!-- src: logs/cluster-report.md §3 -->。同一个项目在带行级覆盖的提交上：80 个函数和 28 段行，3 个文件说不了什么。<!-- src: logs/lines-report.md §6 --></td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h3>您在方案页上确认的五处</h3>
+    <p>方案第三版对照合并之后的代码，提出五处请您确认。您都按建议确认了。</p>
+    <div class="scroll"><table class="fixed c4n">
+      <thead><tr><th>#</th><th>确认的内容</th><th>实现里落在哪里</th><th>和方案有出入的地方</th></tr></thead>
+      <tbody>
+        <tr><td class="id">一</td><td><b>去重的做法。</b>共用文件归这一组里的一个现有单元，不新建单元；找重复和分组放在第一个候选和“合并相同文件”之后。清单的格式和单元的划分都不改。</td><td>第 2 节 D。找重复是“合并相同文件”之后的一步，每组一次作者调用，新的共用文件算在这一组的一个现有单元名下。<!-- src: BRIEF.md S8; logs/dedup-report.md --></td><td>省不到 400 个字符的组不交给作者；注释不算重复；各单元信息量的基准只升不降（第 5 节）。</td></tr>
+        <tr><td class="id">二</td><td><b>肉眼一致这次只对一部分项目生效。</b>只有每一帧先存成图片文件的项目量得到编码之前的画面；别的项目不写选项时按逐帧相同验证，结果第一行写明原因。</td><td>第 2 节 A、B。冻结时把“要求的是什么、实际按什么做、为什么”一起封存，结果第一行照着写。<!-- src: BRIEF.md S3 --></td><td>声明了取值范围的作业这一版也按逐帧相同（第 5 节）。</td></tr>
+        <tr><td class="id">三</td><td><b>成片本身怎么约束。</b>验证器拿候选的图片，用原版记录下来的编码命令重新编一遍，候选自己交出的成片必须和这一份逐帧相同。动手之前先试它行不行。</td><td>第 2 节 B。先试了：在测试样本上和 Blender 片段的成片命令上都成立。<!-- src: logs/visual/s5-fixture.md; logs/visual-report.md §6 --></td><td>行不通时的退路不是“更宽的上限”，而是逐帧相同加原因（第 5 节）。</td></tr>
+        <tr><td class="id">四</td><td><b>顺序。</b>先在新集群上走通并只验证一条命令，再做行级覆盖、跨单元去重、肉眼一致的比较和放宽的规则，最后端到端。</td><td>第 3 节。主分支上的对照运行最先做；端到端的运行放在最后，其中长的几个分阶段开始。<!-- src: BRIEF.md §4; DECISIONS.md D-lead-11, D-lead-13, D-lead-14 --></td><td>中间四步不是依次做的：您要求调动多个会话尽快完成，所以分成九个部分、由七个会话并行做，最后合并。几个要跑几小时的端到端运行也没有等到全部合并（第 5 节）。</td></tr>
+        <tr><td class="id">五</td><td><b>不申请带显卡的节点。</b></td><td>没有用带显卡的节点。21:58 之前的测试、渲染和真实运行都在只有处理器的计算节点上做（另有少数单个测试模块和评审的小脚本在登录用的机器上跑）；节点被收回之后，小的真实运行和单个测试模块在登录用的那台机器上做，那里也没有显卡。<!-- src: BRIEF.md §5 rule 2; STATE.md 21:16, 22:02 to 22:15; DECISIONS.md D-lead-27 --></td><td>没有。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="changes">
+  <h2>2. 改了什么、怎么改的</h2>
+  <p>工作分成几个部分并行做，每个部分有自己的分支，合并进 <code>claude/product-mode-next</code>。A、B、C、D、F 五个部分各有专门的挑错评审，由没写这段代码的会话做；有的评审是在这个部分的第一部分合并之后做的，修正随后合并。E（作者）没有单独的评审：它的文字和取舍的代码由合并之后的整体评审读过（第 9 节）。下面按改动的内容分小节，每一节写三件事：一次运行现在有什么不同；改动落在哪些文件和函数里；每条新规则由哪个测试守着。</p>
+
+  <div class="panel">
+    <h3>各部分的状态</h3>
+    <div class="scroll"><table class="fixed c4s">
+      <thead><tr><th>部分</th><th>内容</th><th>已经合并进分支的提交</th><th>还没有合并的</th></tr></thead>
+      <tbody>
+        <tr><td class="id">A 选项和封存</td><td><code>accept=</code>、<code>sizes=</code>，清单里的一个键，封存的验收方式，结果的第一行和“没有保证的事”，技能和文档；报告页和运行页认识新状态</td><td><code>2aad5b75</code>（2 个提交）<!-- src: STATE.md 18:35 -->、<code>5bbd772b</code>（18 个文件，+1,498 −144）<!-- src: STATE.md 19:02 -->；评审页面和对评审的修正（3 个提交），合并为 <code>d00c40c3</code><!-- src: STATE.md 20:42 -->；合并后评审的几处（5 个提交），合并为 <code>bab42cad</code><!-- src: STATE.md 21:16 -->；两个小提交，合并为 <code>90cc69ee</code><!-- src: STATE.md 21:37 --></td><td>没有。体积数字的修正 <code>0a757eea</code>（第 3 节）已合并：最终提交 <code>617ed920</code> 就是这次合并。<!-- src: STATE.md 22:00 --></td></tr>
+        <tr><td class="id">B 肉眼一致的比较</td><td>在编码器读入的图片上量五个量，成片用“重新编一遍”守住，封存和判定</td><td>第一部分 <code>28c8bba9</code>，合并为 <code>57033950</code><!-- src: STATE.md 19:32, 19:34 -->；对第一次评审的修正 <code>c52e7a88</code>（4 个提交），合并为 <code>c6342cf0</code><!-- src: STATE.md 20:10 -->；抽帧小命令的闪烁照量、不约束，合并为 <code>0c0522eb</code><!-- src: STATE.md 21:07 --></td><td>没有。最后的交付 <code>c79be455</code>（试渲染的预告，第二次评审的修正，每次比较各留一份图片，以及合并后的评审指给这一部分的几处，见第 9 节表里 A 一行）21:55 已合并（<code>b9ac3291</code>）。<!-- src: STATE.md 21:55 --></td></tr>
+        <tr><td class="id">C 行级覆盖</td><td>报告到行，Clang、Python、Node，按完整路径调用的编译器，在成片命令上量</td><td><code>a41635f7</code>（28 个文件，+4,809 −240）<!-- src: STATE.md 19:24 -->；之后的四个提交，合并为 <code>598c063b</code><!-- src: STATE.md 20:16 -->；重放步骤的修正，合并为 <code>c7473742</code><!-- src: STATE.md 20:42 -->；合并后评审的其余几处（7 个提交），合并为 <code>64f59c8e</code><!-- src: STATE.md 21:33 --></td><td>没有。最后的交付（21:53）就是已合并的这些，之后没有新的提交。<!-- src: STATE.md 21:53 --></td></tr>
+        <tr><td class="id">D 跨单元共用段落</td><td>找重复、分组、每组一个作者、结算</td><td><code>b33b41b9</code>（3 个提交，35 个文件，+3,910 −154）<!-- src: STATE.md 19:55; logs/dedup-report.md, What changed -->。这个部分最后的交付就是这三个提交，没有新的。<!-- src: STATE.md 21:18 --></td><td>没有。作业次序的四处修正（第 9 节表里 A 一行）最后的交付是 <code>74afdf05</code>，21:55 已合并。<!-- src: STATE.md 21:55 --></td></tr>
+        <tr><td class="id">E 作者</td><td>按封存的验收方式给作者不同的说明和反馈，合起来超限时的取舍</td><td><code>40bb3b06</code>（2 个提交，12 个文件，+1,414 −29）<!-- src: STATE.md 19:10 -->；最后的交付（7 个提交：两套说明改成一个模板加槽位，修复时告诉作者图片为什么没量，等），合并为 <code>b0775989</code><!-- src: STATE.md 20:58 --></td><td>没有。</td></tr>
+        <tr><td class="id">F 报告</td><td>报告页上最差的几帧、没运行的行、重复的段落</td><td><code>9bb15fb4</code>（7 个提交，14 个文件，+2,309 −11）<!-- src: STATE.md 19:17 -->；公开发布的报告不带画面（<code>fb6cf33c</code>）<!-- src: STATE.md 20:24 -->；读“每次比较各留一份图片”（<code>1498ebdf</code>）<!-- src: STATE.md 20:42 -->；运行页只给出清单里列着的图片（<code>81c2a644</code>）<!-- src: STATE.md 21:05 -->；图片的检查和 <code>public_safe</code>（<code>ac6aeef6</code>）<!-- src: STATE.md 21:26 -->；之后三次合并（<code>6e7105ef</code>、<code>d0914682</code>、<code>b0c3e3ba</code>）：只把报告读的键交给它，单元的“放回”，第一句和表里写出命令和放宽的上限<!-- src: STATE.md 21:37 --></td><td>没有。最后的交付在 21:49；对着真实的肉眼一致代码的测试（一个新的测试文件）在 B 合并之后拣入分支（<code>b9594ebb</code>，21:55）。<!-- src: STATE.md 21:49, 21:55 --></td></tr>
+        <tr><td class="id">合并时的修正</td><td>负责合并的会话自己的三个提交</td><td><code>78c5233d</code>：给模型读的文字的目录文件恢复成规定的书写形式；<code>0c628d63</code>：作业的次序认识“在上限之内”（第 9 节）；<code>58c63f14</code>：三个演示页面按现在的脚本重新生成<!-- src: STATE.md 19:34, 20:05, 20:10 --></td><td></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">另有三个部分不改仓库的代码：让测试和渲染能在计算节点上跑的工具和工具链；测试项目（那部影片的一部分、浏览器页面的本地副本）；Blender 的环境和镜头。它们的内容在第 3 节。分支上几个有名字的提交：<code>78c5233d</code>（选项、作者、报告、行级覆盖、肉眼一致的第一部分）；<code>b33b41b9</code>（再加跨单元共用段落）；<code>c6342cf0</code>（再加上面两处修正和肉眼一致的评审修正）；21:37 分支在 <code>b0c3e3ba</code>；21:55 六个部分最后的交付都合并之后在 <code>f580e3b3</code>；最终提交 <code>617ed920</code>（22:00:26 推送）是它加体积数字的修正。<!-- src: STATE.md 19:34, 19:55, 20:10, 21:37, 21:55, 22:00 --></p>
+    <p class="sub">合并之后在计算节点上跑的测试（<code>78c5233d</code>，全部产物测试加页面和文字的固定测试）：1,636 个通过，13,318 个子测试通过，3 个失败，跳过 0 个。3 个失败都在给模型读的文字上，不在源码上：两套作者说明里有 19 句话重复，另有两处固定“逐帧相同的作业读到的文字”的摘要被行级覆盖有意改动。<!-- src: STATE.md 19:41, 19:43, 19:49 -->之后在 <code>58c63f14</code> 上的一轮：1,888 个通过，1 个失败，跳过 0 个；失败的还是重复句子的那一个测试（加入跨单元共用段落之后，重复的是 24 句）。<!-- src: STATE.md 20:27; logs/lines-report.md §8, the table of the three failures -->作者的模板合并之后（<code>b0775989</code>）重复句子的测试通过。那个提交上的一轮（60 个模块）：2,011 个通过，4 个失败，跳过 0 个；4 个失败都是已知的：两个是节点上的连接问题，另两个是别的测试文件里被新代码碰到的规则，一个之后在分支里改掉，另一个随作业次序的修正在 21:55 合并。<!-- src: STATE.md 20:58, 21:16, 21:33, 21:55 -->肉眼一致最后的交付的试合并上跑过一轮：2,241 个通过，4 个失败，跳过 0 个，13,922 个子测试，980 秒；4 个失败是节点上的三个（读到内存峰值是 0 的那个试渲染测试，两个连接被关掉的），和并行指南的那一个（之后合并的修正改掉了）。同一批测试在 <code>f580e3b3</code> 上的那一轮没能开始：21:58 计算节点被收回（第 3 节）。最终提交上的证据是拉取请求的自动检查（第 12 节）。<!-- src: STATE.md 21:56, 22:00; DECISIONS.md D-lead-27 --></p>
+  </div>
+
+  <div class="panel">
+    <h3>先说几个词</h3>
+    <ul class="plain">
+      <li><b>主机</b>：发起这次运行的那个编码代理会话（Claude 或 Codex）。它读技能的说明，找到渲染命令，写出声明。</li>
+      <li><b>清单里的产物声明</b>：主机写下的一小段数据，列出渲染成片的命令、命令写出的文件、构建步骤和环境。成片命令叫 <code>full</code>，中间检查用的小命令叫 <code>probe</code>，参数的取值范围叫 <code>space</code>。</li>
+      <li><b>冻结和契约</b>：作业开始时把原版渲染出来，连同比较的规则一起封存成契约。之后每一次比较都对着它，作业和作者都改不了。</li>
+      <li><b>单元、作者、候选</b>：渲染需要的文件按程序分成单元；每个单元由一个作者（一次模型会话）精简；每次保存下来的整份代码叫一个候选。</li>
+      <li><b>编码器</b>：把一帧一帧的画面压成视频文件的程序，这些项目里都是 ffmpeg。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>A. 选项和封存的验收方式</h3>
+    <p><span class="pill good">两部分已合并</span> 下面写的是已经在分支里的代码。评审页面的那一小部分，以及对评审的修正（两个提交，16 个文件，+281 −98<!-- src: logs/contract-review-1-answers.md, head -->）已经合并（<code>d00c40c3</code>）；这个部分在合并后的树上：1,943 个通过，5 个失败（重复句子的那一个，和节点上的四个），跳过 0 个。<!-- src: STATE.md 20:42 -->合并后评审的几处也已合并（<code>bab42cad</code>、<code>90cc69ee</code>）。合并后评审分给这个部分的几处改在七个提交里。它自己在计算节点上的核对：前两处在合并后的树上，1,957 个通过，0 个失败，跳过 0 个；后来的五个提交在合并后的树上，1,968 个通过，<b>1 个失败</b>：另一个部分的一个测试把一个数字整个拿来比较，而这里的一处修正给每个数字多加了两个键。两个部分各自的测试都看不到它，只有合并之后才失败；分支从 21:16 到修正（<code>12978ecd</code>，21:33 交出）之间在这一个测试上是红的。之后：读“原因”那张表的十个模块 343 个通过；最后合并的树上三个模块 106 个通过；38 个变异都被测试抓到（26 个里的 26 个，12 个里的 12 个）。最后那次合并之后没有再跑整份名单。体积数字的修正（<code>0a757eea</code>，第 3 节）之后在最终提交上：三个模块 43、22、11 个通过，没有跳过。<!-- src: logs/contract-report.md §7.3, §7.5, §7.7, §8.1 --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th>环节</th><th>变化</th></tr></thead>
+      <tbody>
+        <tr><td class="id">启动</td><td>多两个选项：<code>accept=visual|exact</code>（默认 <code>visual</code>，肉眼一致）和 <code>sizes=one|all</code>（默认 <code>one</code>，一个尺寸）。没有 <code>product=video</code> 时，这两个都是不认识的选项。</td></tr>
+        <tr><td class="id">声明</td><td>产物声明里多一个可选的键 <code>accept</code>，只有写了 <code>accept=exact</code> 时主机才写它；不写就是肉眼一致。<code>sizes</code> 不存进任何地方，它只决定主机声明哪些命令：<code>one</code> 时只声明一条成片命令，不声明取值范围，中间检查的小命令只能是“同一尺寸、均匀抽帧”；<code>all</code> 时照修改之前的说明做。</td></tr>
+        <tr><td class="id">冻结</td><td>契约里多封存一条记录 <code>acceptance</code>，五项：要求的是什么（<code>asked</code>），实际按什么做（<code>mode</code>），上限的版本（<code>bounds</code>），量在哪里（<code>at</code>，现在只有“图片”），以及要求了肉眼一致而实际按逐帧相同时的原因（<code>why</code>）。要求逐帧相同的作业不会被封存成肉眼一致。修改之前冻结的契约没有这条记录，读作“要求并执行的都是逐帧相同”。</td></tr>
+        <tr><td class="id">比较</td><td>一条命令的比较结果多一种：<code>within_bounds</code>（在上限之内）。它只在封存为肉眼一致的契约下算通过；容差的“在容差之内”在肉眼一致的契约下不算通过。</td></tr>
+        <tr><td class="id">结果</td><td>第一行先写按哪一档做的；要求的和实际的不一样时写明原因；只声明一条命令时写出这条命令的名字和画面大小。“没有保证的事”里多两句：没有渲染别的尺寸，交付的代码可能不支持；肉眼一致时成片不是逐帧相同。原文见第 4 节。</td></tr>
+      </tbody>
+    </table></div>
+    <h4>落在哪里</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/product_contract.py</code>：<code>asked</code>（读声明里的 <code>accept</code>，唯一的读取处）、<code>seal_acceptance</code>（冻结时生成记录并检查它自洽）、<code>acceptance</code> 和 <code>mode</code>（读契约）、<code>acceptance_words</code>（把原因写成一句话）、<code>WHYS</code>（原因的代码和对应的文字，八个）、<code>PICTURES</code>（任何输出的路径都不许以 <code>@pictures/</code> 开头，这个名字留给保存的图片）。</li>
+      <li><code>src/nanolize/product_result.py</code>：<code>STATUSES</code> 和 <code>HELD</code>（哪种结果在哪一档下算通过）、<code>visual</code>（结果里“用掉上限的几成”那一块，只有数字）、<code>mode_words</code>、<code>held_words</code>、<code>summary</code>（第一行）、<code>not_held</code>（没有保证的事）。</li>
+      <li><code>src/nanolize/job_tools/product.py</code> 的 <code>_recorded</code>：冻结时写入这条记录。这一部分单独合并时，它对每个作业都封存逐帧相同（要求肉眼一致时原因写“帧不是以图片文件交给编码器的”）；B 部分合并之后（提交 <code>78c5233d</code> 起），由冻结按实际情况决定封存哪一档、写哪个原因。<!-- src: logs/contract-report.md §0, §1.1 --></li>
+      <li><code>src/nanolize/verification_bundle.py</code>：导出的验证包里带上这条记录。<code>src/nanolize/mcp_server.py</code>：主机读到的工具说明里写明 <code>accept</code> 和 <code>@pictures/</code> 的规则。</li>
+      <li>技能和文档：见 G。</li>
+    </ul>
+    <p class="sub">规模：27 个文件，增加 1,473 行，删除 207 行；其中源码 8 个文件 +289 −44，测试 8 个文件 +870 −68，文档和技能 11 个文件 +314 −95。<!-- src: logs/contract-report.md §1.1 --></p>
+    <h4>哪条规则由哪个测试守着</h4>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>规则</th><th>测试</th></tr></thead>
+      <tbody>
+        <tr><td>声明里不写 <code>accept</code> 就是肉眼一致；别的值被拒绝</td><td><code>tests/test_product_contract.py</code>：<code>test_what_is_asked_is_the_blocks_accept_and_visual_without_one</code></td></tr>
+        <tr><td>规整后的声明只在原来写了 <code>accept</code> 时才保留这个键（旧声明规整后和以前逐字节相同）</td><td>同一文件：<code>test_what_a_film_is_held_to_is_kept_only_where_the_manifest_names_it</code></td></tr>
+        <tr><td>输出的路径不许以 <code>@pictures/</code> 开头</td><td>同一文件：<code>test_no_output_lies_under_the_name_a_kept_render_holds_its_pictures_by</code></td></tr>
+        <tr><td>封存的记录的形状；要求逐帧相同的作业不会被封存成肉眼一致；旧契约读作逐帧相同</td><td>同一文件：<code>test_the_record_a_freeze_seals_of_what_the_film_is_held_to</code>、<code>test_the_acceptance_of_a_sealed_contract</code></td></tr>
+        <tr><td>每个原因的代码都有一句对应的文字</td><td>同一文件：<code>test_why_a_visual_acceptance_is_not_used_is_said_in_words</code></td></tr>
+        <tr><td>“在上限之内”只在封存为肉眼一致的契约下算通过</td><td><code>tests/test_product_acceptance.py</code>：<code>test_a_render_within_the_bounds_holds_the_product_only_under_a_contract_sealed_as_visual</code></td></tr>
+        <tr><td>结果写明要求的是什么、实际按什么做；在上限之内通过时给出用掉最多的那个量</td><td>同一文件：<code>test_the_result_says_what_was_asked_and_what_the_film_was_held_to</code>、<code>test_a_pass_within_the_bounds_gives_the_largest_share_of_a_bound_that_was_used</code></td></tr>
+        <tr><td>写了 <code>accept=exact</code>、声明了几条命令和取值范围的作业，结果里的句子就是修改之前的句子</td><td><code>tests/test_product_delivery.py</code>：<code>test_a_job_that_asks_for_equal_frames_says_what_a_job_said_before_there_was_another_mode</code></td></tr>
+        <tr><td>冻结把这条记录封进契约；验证包里也有</td><td><code>tests/test_product_reference.py</code>：<code>test_what_the_film_is_held_to_is_sealed_with_the_contract</code>、<code>test_the_bundle_states_what_the_film_is_held_to</code></td></tr>
+        <tr><td>技能和文档里关于两个选项、三档验收、上限的句子</td><td><code>tests/test_product_entry.py</code>：<code>test_what_a_film_is_held_to_and_how_many_sizes_are_two_options_of_the_run</code> 等，共 277 条<!-- src: logs/contract-report.md §1.1, the table of moved pins -->逐句核对</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">测试本身也核对过：把每条新规则从代码里拿掉，看测试是否失败。第一次提交 43 条里 43 条失败<!-- src: logs/contract-report.md §1.1, Checks -->，第二次提交 16 条里 16 条失败<!-- src: logs/contract-report.md §1.1, Checks -->。七处原来固定旧行为的测试改成固定新行为，没有一处被放松。<!-- src: logs/contract-report.md §1.1, the table of moved pins (seven rows) --></p>
+    <p class="sub">页面那一部分（报告页、运行页、流程页认识“肉眼一致”“在上限之内”和封存的那条记录）在计算节点上、从这个提交的干净副本跑的检查：Python 1,574 个通过，3,039 个子测试通过，跳过 0 个；JavaScript 622 个测试里 619 个通过，0 个失败，3 个跳过（和主分支上跳过的是同三个）；这一部分的规则各拿掉一次，105 次里 105 次有测试失败。<!-- src: logs/contract-report.md §1.2, Checks --></p>
+    <h4>评审发现的</h4>
+    <p>没写这段代码的会话对已合并的两个提交做了挑错评审，找出 13 处<!-- src: logs/contract-report.md §6 -->，没有一处无条件地挡住交付。和读这一页的人有关的三处：</p>
+    <ul class="plain">
+      <li><b>原因是写死的。</b>已合并的这一部分对每个要求肉眼一致的作业都封存同一个原因（“帧不是以图片文件交给编码器的”），哪怕实际原因是别的。这一行已经由 B 部分的冻结替换。在那之前只有一次真实运行用过它（C++ 小样，中间提交），它封存的这个原因作为描述是属实的（这个项目的画面是经管道传给编码器的），但最终提交上从进程记录读出来的原因是另一个：写出成片的那一步不能单独重新运行（第 3 节）。<!-- src: logs/contract-report.md §6, row 1; logs/cluster-report.md §4a --></li>
+      <li><b>写了 <code>accept=exact</code> 的作业说的话不完全是以前的话。</b>只声明一条命令时，第一行多出命令名和画面大小；没有取值范围的作业多一句“没有渲染别的尺寸”。这是有意的：只验证一个尺寸的运行要把这件事说出来。比较和封存的内容和以前相同，只多那一条记录。<!-- src: logs/contract-report.md §6, row 2 --></li>
+      <li><b>记录和比较方式互相矛盾的契约</b>会按记录否认的那一档交付；“没有渲染别的尺寸”在声明了几条同一尺寸的命令时说得不对。两处都记为已在修正的提交里改了。<!-- src: logs/contract-report.md §6, rows 4 and 6 --></li>
+    </ul>
+    <p class="sub">修正写在两个提交里：一个改“记录和比较方式互相矛盾”那一处的逻辑，另一个改其余几处的文字、测试和小规则；每一处都有名字对得上的测试，把规则拿掉测试会失败。<!-- src: logs/contract-review-1-answers.md -->这两个提交随第一小部分一起合并（<code>d00c40c3</code>）。交出之前，这个部分在合并后的树上跑整份名单时发现自己的一个提交让一个测试模块里的四个测试变红（给一条文字加了第二个空位，另一个模块的辅助函数还按一个空位用它）：当时告诉负责合并的会话不要合并那个提交，改掉之后才交出。<!-- src: logs/contract-report.md §7.1, §7.2 --></p>
+  </div>
+
+  <div class="panel">
+    <h3>B. 在图片上量，成片怎么守住</h3>
+    <p><span class="pill good">已合并</span> 下面写的是分支上提交 <code>c6342cf0</code> 里的代码，和这个部分自己的报告。之后的三件事（试渲染的预告，第二次评审的修正，每次比较各留一份图片）在最后的交付 <code>c79be455</code> 里，21:55 已合并（<code>b9ac3291</code>）。这个部分在这个提交上自己跑的：每个产物测试模块加四个固定文字的模块，1,595 个通过，跳过 0 个。它在计算节点上跑整个测试目录是在较早的提交 <code>26a0ced5</code> 上：21 个失败，都在产物模块之外；其中 18 个在基础提交（<code>0c0522eb</code>）的干净副本上、在计算节点上同样失败，另外 3 个没有定论。<!-- src: STATE.md 21:55, 22:05 -->下面各段主要写的是 <code>c6342cf0</code> 时的样子；核对这一页的会话对着最终提交的代码读过，不一样的地方已经改掉，另外补三点：每次比较的图片各放在自己的目录里（比较的那一行用 <code>evidence_at</code> 记着是哪个）；量不出来的比较把那句错误留在这一行的 <code>unmeasured</code> 里；契约写明是哪条命令、哪个输出让作业没按肉眼一致做。<!-- src: final-page/check-A.md item 11 (read against the code at 617ed920) --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <ul class="plain">
+      <li><b>冻结时先弄清这个项目能不能按图片比。</b>第一次渲染原版本来就带着进程记录（单元就是按这份记录分的）。要求的是肉眼一致、声明里又没有取值范围时，再从这份记录里找出“写出成片的那一步”（编码步骤），以及它读入的、由渲染的另一步写出来的图片。找到之后做三件事：把这些图片无损地打包成一个文件，留作参考；给这一步读过的其他文件各记一个摘要；把编码步骤照原样再跑两遍，每一遍编出来的都必须是原版自己的成片。<!-- src: logs/visual-report.md §1 -->条件都满足，契约封存为肉眼一致、第 1 版上限；任何一条不满足，就不按肉眼一致做，按修改之前的办法封存（逐帧相同；原版自己两次渲染不一样时是容差），并记下是哪一条（八个原因见第 4 节）。一个作业只有一档：有一个输出守不住，整个作业都不按肉眼一致做。</li>
+      <li><b>每次比较，候选要过五关。</b>编码步骤读过的其他文件（脚本、列表、声音）必须和原版逐字节相同；候选的图片按路径和原版一一对应，少一张就不通过；五个量逐帧量，每一个都不超过上限（例外：中间检查用的小命令 <code>probe</code> 的“闪烁”照量、照记，不作为门槛，因为它的图片可能是抽出来的帧；成片命令五个量都约束。这个改动之前封存的契约对小命令也约束闪烁，这次的两次 Blender 运行都是）；把原版记录下来的编码步骤在候选的图片上再跑一遍，候选自己交出的成片必须和这一份逐帧相同；成片的结构、时间戳、声音和别的流照旧逐位相同。全过记为“在上限之内”；成片和原版逐帧相同记为“相同”。</li>
+      <li><b>“再跑一遍”是在验证器自己搭的目录里跑的。</b>这个目录里只放候选的那些图片和原版那一步读过的其他文件，不在候选的目录里跑。这是第一次评审之后改的：在候选的目录里跑，候选可以在这一步会去找的地方多放一个文件，让“原版的编码步骤”实际上跑候选的代码（第 9 节）。冻结时对原版的试跑用同样的办法，所以需要“读过的文件”之外的东西才能跑的编码步骤会被封存为逐帧相同。<!-- src: DECISIONS.md D-visual-10 --></li>
+      <li><b>永远和原版比。</b>每次比较的对象都是封存的原版图片，不是上一个候选，差异不会一层一层累积着越过上限。</li>
+      <li><b>原版自己的图片就不稳定时。</b>每个量的上限取“固定上限”和“原版自身读数的 1.5 倍”里较宽的那个，没有封顶。封存的每个上限旁边都记着固定值和原版自身的读数，结果里能看出哪个上限被放宽了。<!-- src: DECISIONS.md D-visual-15 --></li>
+      <li><b>验证器自己出故障不算候选的错。</b>打包图片的程序因为磁盘满、内存不够、超时这类原因失败时，冻结记为“没查出来”（<code>not_measured</code>），比较记为“没有比较”，都不会让候选通过，也不会说候选“不同”。<!-- src: DECISIONS.md D-visual-11 --></li>
+      <li><b>留下证据。</b>量过之后，把用掉上限最多的那个量上最差的三帧各存三张图：原版的、候选的、放大的差异。报告页用它们（F）。</li>
+    </ul>
+    <h4>第 1 版上限</h4>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>量</th><th>防的是什么</th><th>上限（8 位，满幅 255）</th></tr></thead>
+      <tbody>
+        <tr><td><b>最大的一块</b>（<code>largest_block</code>）：画面切成 16 像素见方的小块，每块算平均值，取两边相差最多的那一块</td><td>少了一个小东西，一小片颜色变了</td><td>不超过 2 级<!-- src: logs/visual-report.md §1 --></td></tr>
+        <tr><td><b>各块的平均偏差</b>（<code>mean_block</code>）</td><td>整体变亮、变暗、偏色</td><td>不超过 0.5 级<!-- src: logs/visual-report.md §1 --></td></tr>
+        <tr><td><b>像素的平均差</b>（<code>mean_pixel</code>）</td><td>细线、纹理、颗粒这类每块平均值不变的变化</td><td>不超过 1 级<!-- src: logs/visual-report.md §1 --></td></tr>
+        <tr><td><b>差得远的像素占多少</b>（<code>far_pixels</code>）</td><td>很多像素各自差很多</td><td>任何一个通道差 8 级以上的像素，不超过一张图片像素的 0.5%<!-- src: logs/visual-report.md §1 --></td></tr>
+        <tr><td><b>差异不能闪</b>（<code>flicker</code>）：每一块在相邻两帧里的偏差相减，取最大的</td><td>静止的小偏差不显眼，逐帧跳动的很显眼</td><td>不超过 2 级（成片命令；小命令只量不约束）<!-- src: logs/visual-report.md §1 --></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">数值就是方案里定的那一组，没有改。量的是图片自己的红、绿、蓝（和透明度）通道。“差得远的像素”按像素数：一个像素只要有一个通道差得远就算一次；另外四个量各取读数最大的那个通道。第一部分合并时“差得远的像素”是按通道分别数的，评审指出这样会放过三倍的像素，已经改掉；上限的版本仍是第 1 版，在那之前冻结的作业只会被判得更严。<!-- src: DECISIONS.md D-visual-13, D-visual-16 --></p>
+    <h4>先试的那条规则：重新编一遍，行不行</h4>
+    <p>方案里说这条规则没有试过，要先试。先做了一个测试样本：仓库自带的小例子改成“每一帧先存成 PNG，再由单独的一步编码”。四个问题的回答都是“是”。<!-- src: logs/visual/s5-fixture.md, Answers --></p>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>问题</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>记录里找得到一条能照原样再跑的编码步骤吗</td><td>找得到：8 步里的第 7 步，一次运行；它读入的正好是 48 张图片和一个声音文件。<!-- src: logs/visual/s5-fixture.md, Answers 1 --></td></tr>
+        <tr><td>同样的图片再编一遍，是同一个成片吗</td><td>是，指纹和字节都相同：64×32 的画面 18 次里 18 次，640×320 的画面 45 次里 45 次。<!-- src: logs/visual/s5-fixture.md, Answers 2 -->有一个条件：再编的时候必须用和渲染时一样多的处理器。编码器自己决定线程数时，处理器数不一样，编出来的就不一样；代码里是按命令声明的处理器数启动的。</td></tr>
+        <tr><td>画面改了一点的候选，它的成片是它自己图片的重编吗</td><td>是：一个候选有 23 张图片不同、最多差 1 级，另一个有 24 张不同、最多差 5 级，各 2 次里 2 次。<!-- src: logs/visual/s5-fixture.md, Answers 3 --></td></tr>
+        <tr><td>不动画面只调低编码质量，或者编的不是留下的那些图片，会被发现吗</td><td>会：两种候选的成片都不是重编，各 2 次里 2 次；少留一张图片的也被指出来。<!-- src: logs/visual/s5-fixture.md, Answers 4 --></td></tr>
+      </tbody>
+    </table></div>
+    <p>然后在 Blender 片段的成片命令上试（48 张 1920×1080 的图片）。带记录的渲染有 14 步，第 13 步从 48 张图片写出成片，另外只读了一个文件（编码的脚本）；图片无损打包后是 105,303,505 字节。在只放着这 48 张图片和那个脚本的目录里把这一步跑三遍，三遍都是同一个成片（6,232,028 字节），也就是项目自己渲染写出的那个成片；一遍 14 到 16 秒。<!-- src: logs/visual-report.md §6 --></p>
+    <p><b>在这里撞上的一件事：编码器大多数时候可重复，不等于可重复。</b>这个镜头原来的编码设置（x264 用四个帧线程，再加码率上限）对同样的 48 张图片编 8 次，得到 3 个不同的成片（4 次、3 次、1 次）；只用 8 张图片或 1 张图片试的时候看不出来。<!-- src: logs/blender-report.md §4.3 -->试一次就封存为肉眼一致的话，之后老实的候选会碰运气被拒绝。所以改了两处：冻结时把编码步骤对原版的每次渲染各再跑两遍；原版两次渲染的图片相同而成片不同，本身就算“编码器不可重复”的证据。两种情况都封存为逐帧相同。测试项目这边，镜头的编码步骤改成了一个线程（改后 8 次里 8 次相同）。<!-- src: DECISIONS.md D-visual-14; logs/blender-report.md §4.3 --></p>
+    <h4>用机器核对上限（方案第 2 节 D）</h4>
+    <p>在 Blender 片段的 48 张 1920×1080 的图片<!-- src: logs/visual-report.md §5 -->上做已知大小的改动，看五个量各读多少。无害的改动必须在上限之内，看得出的改动必须在上限之外。结果符合，<b>第 1 版上限一个数也没有改</b>。</p>
+    <div class="scroll"><table class="fixed">
+      <thead><tr><th style="width:28%">改动</th><th style="width:8%">应该</th><th class="num">最大的一块</th><th class="num">各块平均</th><th class="num">像素平均</th><th class="num">差得远的 %</th><th class="num">闪</th><th style="width:20%">用掉最紧的上限的几倍</th></tr></thead>
+      <tbody>
+        <!-- src for every row: logs/visual-report.md §5, the first table (the Blender shot) -->
+        <tr><td>每个值随机加一级或减一级</td><td>之内</td><td class="num">0.319</td><td class="num">0.043</td><td class="num">0.669</td><td class="num">0.000</td><td class="num">0.331</td><td>0.67（像素平均）</td></tr>
+        <tr><td>100 个像素里有 2 个差一级</td><td>之内</td><td class="num">0.074</td><td class="num">0.021</td><td class="num">0.021</td><td class="num">0.000</td><td class="num">0.062</td><td>0.04（各块平均）</td></tr>
+        <tr><td>整体亮 4 级</td><td>之外</td><td class="num">4.000</td><td class="num">4.000</td><td class="num">4.000</td><td class="num">0.000</td><td class="num">0.000</td><td>8.00（各块平均）</td></tr>
+        <tr><td>整体向左移半个像素</td><td>之外</td><td class="num">7.222</td><td class="num">0.671</td><td class="num">3.133</td><td class="num">13.882</td><td class="num">9.374</td><td>27.76（差得远的像素）</td></tr>
+        <tr><td>抹掉 24×24 像素的一小块</td><td>之外</td><td class="num">73.397</td><td class="num">0.017</td><td class="num">0.023</td><td class="num">0.027</td><td class="num">67.268</td><td>36.70（最大的一块）</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li><b>为什么量在图片上，不量在成片上。</b>同样是“每个值加减一级”这个无害的改动，经过这个项目的编码器之后在成片上读出来，最大的一块是 7.054 级，13.742% 的像素差得远<!-- src: logs/visual-report.md §5, the second table, row last_bit -->：量在成片上，分不出它和“整体移了半个像素”。</li>
+      <li><b>在测试样本上也核对过</b>（48 张 640×320 的图片）：五个判定相同；“差得远的像素”改成按像素数之后，只有“抹掉一小块”的读数变了，从 0.269 到 0.280。<!-- src: logs/visual-report.md §5 --></li>
+      <li><b>原版自己渲染两次差多少。</b>Blender 片段从两份干净的副本各渲染一遍，交给编码器的 48 张图片逐字节相同，所以原版自身的五个读数都是 0，封存的上限就是固定的那一组。<!-- src: logs/visual-report.md §5 --></li>
+      <li><b>量的程序本身对不对。</b>拿它和一份逐像素直接计算的程序比过：五个量相差不超过 0.004 级，“差得远的像素”相差不超过 0.0004；第二次评审另拿 315 对图片（8 位和 16 位、带透明度、灰度、调色板、奇数尺寸）比过，没有出入。<!-- src: logs/visual-report.md §4 --></li>
+      <li><b>核对脚本自己出过两个错</b>，都在得出上面的数之前改掉了：做改动的滤镜把超过白色的值绕回了黑色，又把最后一列和最后一行读成了邻居的值。它们是核对脚本的错，不是上限或量法的错。<!-- src: DECISIONS.md D-visual-9 --></li>
+    </ul>
+    <h4>落在哪里</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/product_visual.py</code>（新）：上限和版本（<code>BOUNDS</code>、<code>VERSION</code>），把图片无损打包（<code>pack</code>），逐帧量五个量（<code>measure</code>），按上限判定并说出每个量用掉几成、最差是哪几帧（<code>judge</code>、<code>limits</code>），写证据图片（<code>evidence</code>），记录结构相似度（<code>similarity</code>，只记录，不是门槛）。</li>
+      <li><code>src/nanolize/product_encode.py</code>（新）：从渲染记录里找出编码步骤和它的图片（<code>plan</code>），给文件算摘要（<code>digests</code>），在验证器搭的目录里把这一步照原样再跑一遍（<code>again</code>）。</li>
+      <li><code>src/nanolize/product_runs.py</code>：渲染这一侧。冻结时留下图片的包并试跑编码步骤（<code>_pictures</code>、<code>_packed</code>、<code>_encoded</code>），比较时量图片、守成片（<code>_visual</code>、<code>_within</code>）。</li>
+      <li><code>src/nanolize/job_tools/product.py</code>：作业这一侧。决定并封存按哪一档做（<code>_asking</code>、<code>_not_visual</code>、<code>_acceptance</code>、<code>_recorded</code>），比较的结果记成哪一种（<code>_bounded</code>、<code>_share</code>）。</li>
+      <li>两条给人用的命令：<code>nanolize product-measure &lt;一边&gt; &lt;另一边&gt;</code>，量两个成片或两个图片目录之间的五个量；<code>scripts/product_bounds_check.py</code>，就是上面那张核对表用的脚本，加 <code>--encode</code> 时还给出同样的改动在这个项目的编码器编出的成片之间读多少。</li>
+      <li>随这个部分最后的交付在 21:55 合并：试渲染的预告。作业开始之前的试渲染在它的第一次渲染里做和冻结同样的检查，回答里多一项 <code>acceptance</code>：要求的是什么，作业会按什么比，不按图片比时是哪个原因。<!-- src: logs/visual/E-report.md §1; logs/visual-report.md §3 --></li>
+    </ul>
+    <h4>哪条规则由哪个测试守着</h4>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>规则</th><th>测试</th></tr></thead>
+      <tbody>
+        <tr><td>五个量的算法和刻度：手写的小图片上，读数等于用普通 Python 逐像素算出来的数；16 位的图片按它自己的精度量</td><td><code>tests/test_product_visual.py</code>：<code>test_the_figures_of_noisy_pictures_are_the_ones_plain_python_works_out</code>、<code>test_a_sixteen_bit_picture_is_measured_at_its_own_depth</code> 等</td></tr>
+        <tr><td>上限取固定值和原版自身 1.5 倍里较宽的</td><td>同一文件：<code>test_a_bound_is_the_wider_of_the_fixed_one_and_one_and_a_half_times_the_originals_own</code></td></tr>
+        <tr><td>图片按路径里的数字排序，不按文字</td><td>同一文件：<code>test_paths_are_ordered_by_their_numbers_not_by_their_text</code></td></tr>
+        <tr><td>找编码步骤、再跑一遍、哪些情况算“找不到”</td><td><code>tests/test_product_encode.py</code></td></tr>
+        <tr><td>候选在上限之内、成片是它图片的重编，记为在上限之内</td><td><code>tests/test_product_visual_runs.py</code>：<code>test_a_candidate_whose_pictures_are_within_the_bounds_and_whose_film_is_their_re_encode_is_within</code></td></tr>
+        <tr><td>少一张图片不通过，而且不再跑编码步骤；成片不是重编不通过；改了编码器读的别的文件不通过</td><td>同一文件：<code>test_a_picture_the_candidate_left_out_is_missing_and_the_encoder_step_is_not_run_again</code>、<code>test_a_film_that_is_not_the_re_encode_of_the_candidates_pictures_is_not_held</code>、<code>test_a_changed_file_that_the_encoder_reads_is_named_and_nothing_else_is_run</code></td></tr>
+        <tr><td>评审的四种攻击（在脚本旁边多放一个模块，多放几张符合文件名模式的图片，在第一张之前多放一张，把这一步的目录换成链接）现在都判为“不同”</td><td><code>tests/test_product_visual_stage.py</code>：<code>test_a_module_the_original_lacks_beside_the_untouched_script_is_not_what_the_step_loads</code>、<code>test_more_pictures_under_the_pattern_are_not_what_the_step_encodes</code>、<code>test_a_picture_before_the_first_is_not_what_the_step_begins_with</code>、<code>test_a_link_where_the_steps_directory_was_leads_the_step_nowhere_else</code></td></tr>
+        <tr><td>帧先存成图片的项目被封存为肉眼一致；仓库自带的例子（帧不存成图片）被封存为逐帧相同并写明原因</td><td><code>tests/test_product_visual_job.py</code>：<code>test_a_film_encoded_from_pictures_its_render_wrote_is_frozen_to_be_compared_by_them</code>、<code>test_the_sample_film_is_frozen_exact_and_its_contract_says_why_it_is_not_compared_by_pictures</code></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">在计算节点上跑的结果，按这个部分的报告：第一部分，40 个测试模块，1,320 个通过，3,033 个子测试通过，跳过 0 个。评审修正之后，41 个模块，1,474 个通过，3 个失败，跳过 0 个：1 个是它自己的（文档里一行，已在最后一个提交改掉），2 个是上面“各部分的状态”里说的那两处文字摘要，在它的基础提交上本来就失败。<!-- src: logs/visual-report.md §4 -->每条规则各拿掉一次看测试是否失败：量的部分 124 加 31 条，编码步骤的部分 72 加 24 条，其余读者的部分 27 条，每条都有测试失败。<!-- src: logs/visual-report.md §4 --></p>
+    <h4>代价，和没有验证的</h4>
+    <ul class="plain">
+      <li><b>代价。</b>一次比较在渲染之外，要把每张图片打包和量一遍（192 张 1920×1080 的图片在 8 个处理器上 40 秒），再跑一次编码步骤；冻结时每次渲染要跑两次编码步骤。<!-- src: logs/visual-report.md §8 --></li>
+      <li><b>没有验证的</b>（报告里照这样写着）：一条命令有两个按图片守住的输出；经过真实调度器的批处理；肉眼一致的作业里换一个解码器的版本；由模型作者参加的真实作业（这个部分自己没有跑，第 3 节的 Blender 运行就是它）。<!-- src: logs/visual-report.md §4, §8 --></li>
+      <li>只试过 x264（ffmpeg 6.1.2；测试样本和 Blender 片段各一种设置，PNG 图片按编号读入），没有试过别的编码器，也没有试过经列表文件或管道读图片；只在一种处理器的节点上试过。<!-- src: logs/visual/B-report.md, "Not done, not verified" --></li>
+      <li>两次评审的发现和处理在第 9 节；这一档的已知限制在第 10 节。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>C. 行级覆盖</h3>
+    <p><span class="pill good">已合并</span> 下面写的是分支上的代码（主体 <code>a41635f7</code>，之后的四个提交合并为 <code>598c063b</code>），和这个部分自己的报告。那四个提交：两个只有测试；沙箱只在一个文件的开头是包装的样子时，才把它放到编译器的位置上；肉眼一致的作业的作者也读到“没运行的行”是什么（两套说明共用同一段话，逐帧相同的作业读到的说明逐字节不变）。<!-- src: logs/lines-report.md §8, the table of commits; DECISIONS.md D-lines-18, D-lines-19 -->合并后的评审指给这一部分的几处也已合并（<code>c7473742</code>、<code>64f59c8e</code>），评审方逐处核对通过；那些提交在计算节点上 1,744 个通过，0 个失败，跳过 0 个。自动检查里红过一个 Node 的测试：自动检查用的 Node 版本更新，对“从没被调用的方法”的记录方式不同；改了之后在六个 Node 版本上各 20 个通过。<!-- src: STATE.md 21:33 -->最后的交付在 21:53，之后没有新的提交。它交付时写明：评审之后的这些修正没有一处在真实的作业里跑过；Node 的那个测试在自动检查自己的机器上第一次跑，要等最终提交的自动检查（23:04:42 通过，第 12 节）。<!-- src: STATE.md 21:53 --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>方面</th><th>修改前</th><th>修改后</th></tr></thead>
+      <tbody>
+        <tr><td class="id">报告到哪一级</td><td>哪些函数没运行</td><td>哪些行没运行（连续的行合成一段），外加整个没运行的函数。一个运行过的大函数里从不走到的分支，现在报得出来。</td></tr>
+        <tr><td class="id">量哪条命令</td><td>小尺寸命令，一次</td><td>每一条成片命令（最多 4 条）；声明了取值范围时再加上小尺寸命令；隐藏取值从不用于这里。几条命令的结果合起来：有一条说某行运行过，这一行就不算没运行。每次带计数的渲染有自己的时间上限。<!-- src: logs/lines-report.md §3 --></td></tr>
+        <tr><td class="id">编译器</td><td>搜索路径上的 GNU 编译器</td><td>加上 Clang；加上构建脚本按完整路径调用的编译器（带计数的那次渲染里，沙箱在编译器原来的位置上放一层包装）。</td></tr>
+        <tr><td class="id">Python</td><td>只记函数的调用</td><td>3.12 及以后的解释器记到行；更老的解释器照旧只记函数。<!-- src: logs/lines-report.md §4 --></td></tr>
+        <tr><td class="id">Node</td><td>没有</td><td>用 Node 运行的脚本，读运行时自己留下的覆盖记录。<!-- src: logs/lines-report.md §5 --></td></tr>
+        <tr><td class="id">告诉作者什么</td><td>函数的名字，不给行号</td><td>每一段没运行的行，带上这几行的文字。作业只记原版文件的行号；调用作者时，从原版里读出这几行，再按文字在作者眼前的文件里找到它们现在的位置（文件改过之后行号会变）。去重那一层新建的共用文件也对得回去。</td></tr>
+        <tr><td class="id">结果里</td><td>没有</td><td>多一块 <code>product.coverage</code>：量了哪些命令，数了多少行，其中多少行没运行，总数和按单元的数。它量的是原版里有多少从不运行，不是删掉了多少。</td></tr>
+        <tr><td class="id">只做测量</td><td>没有</td><td><code>python -m nanolize.product_coverage &lt;仓库&gt; --product &lt;声明&gt;.json [--units ...]</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>规则没有变：它仍然只是提示。删掉之后成片是否还在允许的范围内，由整片渲染决定；提示说错了，代价是一次被退回的修改。</p>
+    <h4>第一份数字：C++ 小样</h4>
+    <p>在 C++ 小样上量了三次，结果相同：一次直接量，两次用上面那条只做测量的命令在沙箱里量（其中一次是小尺寸）；直接量的那一次和沙箱里原尺寸的那一次用的是评审修正之前的代码。下表的文件按角色称呼，不写文件名。<!-- src: logs/lines-report.md §2 --></p>
+    <div class="scroll"><table>
+      <thead><tr><th>文件</th><th class="num">文件的行数</th><th class="num">数得到的行</th><th class="num">没运行</th><th class="num">占比</th><th class="num">没运行的函数</th></tr></thead>
+      <tbody>
+        <!-- src for every row: logs/lines-report.md §2, the table -->
+        <tr><td>头文件一</td><td class="num">276</td><td class="num">253</td><td class="num">2</td><td class="num">0.8%</td><td class="num">1</td></tr>
+        <tr><td>头文件二</td><td class="num">322</td><td class="num">300</td><td class="num">298</td><td class="num">99.3%</td><td class="num">21</td></tr>
+        <tr><td>头文件三</td><td class="num">132</td><td class="num">120</td><td class="num">10</td><td class="num">8.3%</td><td class="num">10</td></tr>
+        <tr><td>头文件四</td><td class="num">301</td><td class="num">282</td><td class="num">279</td><td class="num">98.9%</td><td class="num">14</td></tr>
+        <tr><td>主程序</td><td class="num">18</td><td class="num">13</td><td class="num">4</td><td class="num">30.8%</td><td class="num">0</td></tr>
+        <tr><td>头文件五</td><td class="num">264</td><td class="num">242</td><td class="num">240</td><td class="num">99.2%</td><td class="num">22</td></tr>
+        <tr><td>头文件六</td><td class="num">364</td><td class="num">308</td><td class="num">21</td><td class="num">6.8%</td><td class="num">12</td></tr>
+        <tr><td><b>合计</b></td><td class="num">1,677</td><td class="num"><b>1,518</b></td><td class="num"><b>854</b></td><td class="num"><b>56.3%</b></td><td class="num">80</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li>“数得到的行”是编译器会计数的、带代码的行，不是文件的全部行。</li>
+      <li>七个文件里有三个几乎整个没运行：它们是同一个源码目录里另外三条小样的代码，被编进了同一个程序，渲染这一条时用不到。这和方案页快速验证里“另外三条小样的代码占 53%”<!-- src: plan page, 实验结论 B -->是同一件事，现在由工具直接给出数字。</li>
+      <li>代价：1920×1080、144 帧，不带计数的渲染 233.3 秒，带计数的 255.5 秒（多 9.5%），读计数 0.3 秒。<!-- src: logs/lines-report.md §2 -->方案估的是 10～20 分钟。</li>
+      <li>Python 记到行的代价，在一个全是调用和循环的测试程序上：新办法是不带记录时的 1.13 倍（3.12.3）和 1.03 倍（3.13.11、3.14.7）；主分支原来只记函数的办法是 2.95 到 3.2 倍。<!-- src: logs/lines-report.md §4 --></li>
+      <li>那部影片的一部分上没有这个数：交付的那一份跑在跨单元去重那个部分自己的提交上，那个提交里没有行级的提示。</li>
+    </ul>
+    <h4>第一次带着这个提示的真实运行</h4>
+    <p>同一个 C++ 小样，同一句请求，在只含“选项”和“行级覆盖”的中间提交上跑了一次真实作业（第 3 节）。<!-- src: logs/lines-report.md §6 --></p>
+    <ul class="plain">
+      <li><b>作业告诉作者的。</b>主分支上是“0 个文件里有 0 个函数没运行，10 个文件说不了什么”；这次是“6 个文件里的 80 个函数、8 个文件里的 28 段行没有运行，3 个文件说不了什么”。</li>
+      <li><b>数了什么。</b>8 个文件：七个 C++ 文件，数字和上表完全相同（1,518 行里 854 行没运行），加上启动渲染的那个 Python 脚本（82 行里 19 行没运行）。合计 1,600 行里 873 行没运行，54.6%。带计数的那次渲染用了 112 秒。</li>
+      <li><b>两个作者各自读到的。</b>场景源码那个单元：七个文件各自没运行的行。例如主程序的第 12 到 15 行（另外三条小样的 <code>case</code>，带着这几行的文字），三个几乎整个没运行的头文件各一两大段。启动脚本那个单元：脚本里 6 段没走到的分支，以及“另外三个文件说不了什么”。</li>
+      <li><b>交付了什么。</b>那三个几乎整个没运行的头文件都被删掉了。主分支上的对照也删掉了同样的三个文件，所以这次运行说明的是“提示做出来了，送到了作者手里，带着它的作业能交付”，不是“它多省了多少”。</li>
+    </ul>
+    <h4>落在哪里</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/product_coverage.py</code>：读计数并整理成“没运行的行”（<code>collect</code>），几条命令的结果合起来（<code>union</code>），把原版的行按文字对回到改过的文件里（<code>placed</code>），编译器的包装和 Python 的启动文件（<code>environment</code>），只做测量的命令。</li>
+      <li><code>src/nanolize/product_coverage_node.py</code>（新）：读 Node 留下的记录。</li>
+      <li><code>src/nanolize/job_tools/product_steps.py</code>：量哪些命令（<code>measured</code>），每次渲染的时间上限，给作者的反馈里的 <code>unrun_lines</code>。</li>
+      <li><code>src/nanolize/check_sandbox.py</code>、<code>src/nanolize/product_runs.py</code>：在沙箱里把按完整路径调用的编译器换成包装。</li>
+      <li><code>src/nanolize/strategies/product.py</code> 的 <code>_coverage</code>：只在剩下的时间放得下这一步和后面欠着的比较时才做。<code>src/nanolize/product_result.py</code>：结果里的 <code>product.coverage</code>。</li>
+    </ul>
+    <h4>哪条规则由哪个测试守着</h4>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>规则</th><th>测试</th></tr></thead>
+      <tbody>
+        <tr><td>Clang 的计数读得出来；一次渲染里两种编译器都用了，就什么都不说</td><td><code>tests/test_product_coverage_lines.py</code>：<code>test_clangs_counts_are_read_by_llvm_cov_and_a_relative_name_is_laid_where_the_compiler_was_started</code>、<code>test_a_render_that_used_both_kinds_of_compiler_says_nothing_of_compiled_code</code></td></tr>
+        <tr><td>运行过的函数里从不走到的分支报得出来；整个没运行的函数整段报</td><td><code>tests/test_product_coverage_python.py</code>：<code>test_a_branch_that_never_runs_in_a_function_that_runs_is_told_and_a_place_is_noted_once</code>、<code>test_a_function_that_never_runs_is_told_whole_and_by_its_statements</code></td></tr>
+        <tr><td>Node：任何一个进程运行过的行都算运行过</td><td><code>tests/test_product_coverage_node.py</code>：<code>test_a_line_ran_where_any_process_ran_it_and_a_function_where_any_process_did</code></td></tr>
+        <tr><td>按完整路径调用编译器的构建，在沙箱里也数得到</td><td><code>tests/test_product_coverage_absolute.py</code>：<code>test_a_build_that_names_its_compiler_by_a_full_path_is_counted_inside_the_sandbox</code></td></tr>
+        <tr><td>量的是成片命令；小尺寸命令只在声明了取值范围时量；隐藏取值从不渲染</td><td><code>tests/test_product_coverage_step.py</code>：<code>test_the_delivered_commands_are_measured_and_a_probe_only_where_a_space_is_declared</code>、<code>test_no_hidden_value_is_rendered_and_the_job_s_secret_is_not_read</code></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">新的测试模块在第一次交付时的个数：<code>test_product_coverage_lines.py</code> 32 个，<code>_absolute.py</code> 8 个，<code>_step.py</code> 21 个，<code>_python.py</code> 14 个，<code>_node.py</code> 20 个。<!-- src: logs/lines-report.md §5 -->测试里用了真实的程序（gcc 和 g++ 13.3、Clang 23.1、沙箱程序、Python 3.12 和 3.13、Node 22.6），在这次工作的计算节点上没有一个被跳过；有两个测试是仓库自带例子的完整作业（真实的冻结和渲染，作者由脚本扮演）。合并的那个提交上，和它有关的 13 个模块 458 个通过，跳过 0 个。<!-- src: STATE.md 19:24 -->每条规则各拿掉一次：核心 27 条里 27 条、接线 13 条里 13 条、评审的修正和完整路径那一部分 35 条里 35 条有测试失败（第一遍各漏了 2、5、2 条，补强测试之后重跑）；Python 那部分 25 条里 25 条，Node 那部分 49 条里 49 条。<!-- src: logs/lines-report.md §5 -->最后一个提交 <code>b8413df9</code> 在计算节点上（全部产物测试、两个文字的固定测试、三个用沙箱最多的模块）：1,689 个通过，跳过 0 个，3 个失败。3 个失败：重复句子的那一个测试；另两个是试渲染的测试，在主分支自己的源码上以同样的方式失败（第 6 节表下）。这个部分自己的模块在这一轮里的个数：<code>test_product_coverage.py</code> 16，<code>_lines.py</code> 41，<code>_absolute.py</code> 11，<code>_step.py</code> 24，<code>_python.py</code> 15，<code>_node.py</code> 20。<!-- src: logs/lines-report.md §8, "Tests on the final commit" -->整个测试目录在计算节点上跑过一次（提交 <code>c4500f05</code>，16 个进程，35 分 40 秒）：10,888 个通过，20 个失败，1 个错误，219 个跳过。产物测试模块和这个部分的提交碰过的模块里没有红的。20 个失败里：1 个是并行指南的（修正当时没有合并，21:55 已合并）；14 个出在这批作业自己的运行环境上（调度系统和包装脚本设的环境变量，挂载里的临时目录，节点上读到的内存峰值是 0）；5 个光凭失败信息定不了原因。那 1 个错误是这次用的测试工具把源码里一个叫 <code>test_problems</code> 的名字当成了测试（自动检查用的是另一个工具）。后面这 19 个在这个部分的草稿拉取请求的自动检查（提交 <code>b8413df9</code>）里都不在失败名单上。所以整个测试目录的证据是拉取请求的自动检查（第 12 节），不是节点上的这一次。<!-- src: STATE.md 21:51 --></p>
+    <h4>留着的限制，和评审发现的</h4>
+    <ul class="plain">
+      <li>被别的进程杀掉的 Node 进程不留记录。只有这样的进程运行过的行，如果所在的脚本也被一个正常结束的进程加载过，会被说成没运行。<!-- src: logs/lines-report.md §5 --></li>
+      <li>带计数的那次渲染编出的成片和平常的不一样（代码是换了一种方式编译的），所以这个成片从来不用于比较。<!-- src: logs/lines-report.md §2 --></li>
+      <li>浏览器页面里的脚本没有覆盖率，这一版不做（方案里已说明）。</li>
+      <li>不加载启动文件的 Python 进程（带 <code>-I</code>、<code>-E</code>、<code>-S</code>，或者自带一套环境）不会被计数。这一条没有关上；作者被告知“计数没有跟到的进程可能运行过被点到名的代码”。<!-- src: logs/lines-report.md §4, review 2 row 11 --></li>
+      <li>编译器自己算出来的常量表达式会被数成没运行。告诉了作者，没有改。<!-- src: logs/lines-report.md §7 --></li>
+      <li>按完整路径调用的编译器，真实试过的只有经过沙箱的 gcc 13；Clang、交叉编译器、<code>ccache</code>、本身是脚本的编译器没有试。<!-- src: logs/lines-report.md §7 --></li>
+      <li>Blender 自带的 Python 里只跑过一个两个文件的小探针（数对了），没有在镜头自己的脚本上跑；计数会让建场景慢多少没有量。<!-- src: logs/lines-report.md §6, §7 --></li>
+      <li>两次挑错评审的发现和处理在第 9 节。第二次评审的修正之后，没有第三个会话再读这段代码：这些修正只由测试和“拿掉规则”的核对守着。上面那次真实运行用的是第二次评审修正之前的提交。<!-- src: logs/lines-report.md §7 -->交付时（21:53）没有再做新的评审。<!-- src: STATE.md 21:53 --></li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>D. 跨单元共用段落</h3>
+    <p><span class="pill good">已合并</span> 下面写的是分支上提交 <code>b33b41b9</code> 里的代码，和这个部分自己的报告。最后的交付就是这三个提交（21:18）。它的自动检查红过九个测试：五个是没有重新生成的演示页面，一个是并行指南里没提新的键，一个是重复句子，两个是行级覆盖的；八个在分支里改掉了，并行指南的那一个随作业次序的修正在 21:55 合并。<!-- src: STATE.md 21:18, 21:55; logs/dedup-tmp/final-facts.md §1 -->作业次序的修正最后的交付是 <code>74afdf05</code>（21:55 合并）：它自己的模块在这个提交上 465 个通过，跳过 0 个，并行指南的测试在里面通过；“只在成片尺寸上才显出问题的一组”不带修复的做法（<code>c230b4d3</code>）也在里面（第 5 节）。<!-- src: STATE.md 21:55 --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <p>在“合并相同文件”和各单元的作者之间，多了一层：</p>
+    <div class="ladder">
+      <div class="rung new"><div><b>找</b><span class="when">不用模型</span></div><div>读各单元的文件，找出不同单元的文件之间重复的段落：整行比较，至少连续 6 行，空行和注释不算。共有重复段落的文件连成一组。每组有一个编号、它的单元、它的文件、一个“主单元”和一个新文件的路径。</div></div>
+      <div class="rung new"><div><b>合并</b><span class="when">每组一次作者调用</span></div><div>作者把这一组文件里重复的内容收进那一个新文件，各处改成引用它。它能改的只有这一组的文件和这一个新文件，写别处会被拒绝（<code>product_outside_passages</code>）。</div></div>
+      <div class="rung new"><div><b>比较</b><span class="when">和一层单元一样</span></div><div>一轮最多 20 组，改完一起渲染比较一次，用的是每层之后的那种检查。成片变了，就一组一组单独比，找出是哪一组；它的作者最多修两次，仍不行就把这一组放回原样。别的组保留。这是按逐帧相同比较的作业在小命令上的做法；肉眼一致的作业按 E 的办法取舍；只在成片尺寸上才显出问题的一组直接放回，不修。</div></div>
+      <div class="rung new"><div><b>结算</b><span class="when">不用模型</span></div><div>结束这一层，之后不再打开。每个单元重新整个衡量；新的共用文件算在主单元名下；留下来的组里，别的单元排在主单元之后。</div></div>
+      <div class="rung"><div><b>之后</b><span class="when">接回原来的流程</span></div><div>各单元的作者照常精简。留下来的组里，每个单元的作者都被告知它的文件用到了哪个共用文件：主单元的作者被告知这个文件归它精简、别的单元用到的部分要留着；别的单元的作者被告知这个文件不归它。<!-- src: DECISIONS.md D-dedup-10, D-dedup-15 --></div></div>
+    </div>
+    <p>重复得不够多的项目没有组，也就没有作者调用：仓库自带的小例子就是这样，它的测试和以前一样。结果里多一块 <code>product.passages</code>：找到几组，留下几组，放回几组，token 前后各多少，每组一行。</p>
+    <h4>找重复的程序看到了什么</h4>
+    <div class="scroll"><table class="fixed">
+      <thead><tr><th style="width:26%">项目</th><th class="num">文件</th><th class="num">字符</th><th class="num">token</th><th class="num">组</th><th style="width:18%">重复的（字符 / token）</th><th style="width:18%">只留一份可省（字符 / token）</th><th class="num">占 token</th></tr></thead>
+      <tbody>
+        <!-- src for every row: logs/dedup-report.md, Numbers, the table -->
+        <tr><td>仓库自带的小例子</td><td class="num">2 个场景</td><td class="num"></td><td class="num"></td><td class="num">0</td><td>346 个字符</td><td>173 个字符，不到 400 的下限</td><td class="num"></td></tr>
+        <tr><td>忠实的一份（5 个镜头，作者的代码不改）</td><td class="num">36</td><td class="num">349,882</td><td class="num">172,892</td><td class="num">1</td><td>104,626 / 54,533</td><td>52,314 / 约 27,267</td><td class="num">15.8%</td></tr>
+        <tr><td>宽的一份（9 个镜头，变体）</td><td class="num">149</td><td class="num">1,054,994</td><td class="num">534,899</td><td class="num">40</td><td>500,454 / 257,913</td><td>258,188 / 约 129,003</td><td class="num">24.1%</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">字符数不含空白、空行和注释；“约”是报告自己的写法。9 个镜头那一份：40 组里 39 组是两个单元各一个文件，1 组是四个单元的四个文件；有一批段落因为超过一组的上限被放在一边（7,883 个字符）；找一遍用 0.7 秒。<!-- src: logs/dedup-report.md, Numbers -->这些都是找重复的程序看到的量，作者实际合并出多少看下面。</p>
+    <p class="sub">忠实的那一份有两组数，各是各的：上表的 36 个文件、172,892 token 是这个部分按试渲染的清单量的（清单比渲染需要的多一个文件）；渲染需要的是 35 个文件、171,717 token（第 3 节）。真实的作业里，找重复这一步读到的是 35 个文件、346,520 个字符，找到的是同一组、同样的数。下面的 14.9% 是对 172,892 算的。<!-- src: logs/dedup-report.md, Numbers (the table and the paragraph under it), The real run; logs/projects-report.md §1.4 --></p>
+    <h4>第一次由模型跑这一层</h4>
+    <p>在影片忠实的那一份上，按逐帧相同验收，用的是主分支加这一层第一部分的中间提交（还没有选项和作者那两部分）。<!-- src: logs/dedup-report.md, The real run --></p>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>步骤</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>找（0.3 秒）</td><td>1 组：两个场景程序各一个文件，重复 104,626 个字符，可省 52,314 个。新文件放在主单元里，后缀 <code>.inc</code>。</td></tr>
+        <tr><td>这一组的作者调用（394 秒）</td><td>加了 1 个文件，改了 2 个文件。</td></tr>
+        <tr><td>快速比较（94 秒）</td><td><b>第一次就逐字节相同</b>：没有修复，没有放回。</td></tr>
+        <tr><td>结算（0.3 秒）</td><td>留下这一组。这一组的文件从 79,816 token 到 <b>53,989</b>，少了 25,827（32.4%）。</td></tr>
+        <tr><td>之后</td><td>五个单元的作者同时开始；这一组的另一个单元按结算的次序等主单元做完。第一层（5 个作者）和第二层（3 个作者）合并之后各比一次抽帧的小命令，都相同。</td></tr>
+        <tr><td>成片命令，在最后的候选上（393 秒，其中渲染 330.8 秒）</td><td><b>和原版逐字节相同。</b>这是带着这一组改动的候选第一次在成片的尺寸上比较；它在作业被维护切断、22:22:01 在登录用的机器上继续之后做的。</td></tr>
+        <tr><td>交付（22:28:36）</td><td>成功，逐帧相同。六次比较都相同、字节相等：抽帧的小命令四个阶段各一次，成片命令在第一个候选和最后的候选上各一次。</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li>从“找”到“结算”8 分 12 秒，其中 6.6 分钟是作者。</li>
+      <li>作者从两个文件里拿掉的 25,827 token，是找重复的程序估计可省的（约 27,267）的 94.7%，是这个作业 172,892 token 的 14.9%，而且发生在任何一个单元的作者开始之前。</li>
+      <li><b>整个作业的体积</b>（作业自己的数字）：原版 177,553 token，渲染需要 171,717，交付 <b>125,136</b>，是渲染需要的 72.9%，少了 46,581；新增 1 个文件（那个共用文件，26,694 token）；八个单元都变小了，没有文件被放回。交付从 44 个文件到 28 个，+1,976 −4,981 行；作业记的尝试次数是 12。<!-- src: logs/dedup-report.md, "The real job's delivery"; logs/cluster-report.md §4a (the end of the film part), §7; STATE.md 22:29 --></li>
+      <li><b>这一层占多少。</b>这一组的作者在结算时拿掉的 25,827 token，是整个作业拿掉的 46,581 的 55.4%：一个作者会话，6.6 分钟；其余是八个单元会话做的，合计 257.5 分钟。一个作业、一组，是一个数据点，不是比率。72.9% 不能读成这一层的效果。</li>
+      <li><b>这个作业没有显示什么。</b>它跑在“这一层之后马上比较交付的命令”那处修正之前的代码上（第 9 节），所以成片尺寸上的比较是在各单元两层都做完之后才有的；那处修正没有在真实运行里见过。它用的是这一层交付之前的提交，不是最终提交；主机该怎么声明是在说明里给的；最后一次比较和交付在登录用的机器上做（第 3 节）。</li>
+      <li>在 nanolize 之外的复核（成片和抽帧各从干净的副本重新渲染，用最终提交的比较代码）：每个输出都逐字节相同。成片 528 帧，每一帧的摘要相同，声音相同；抽帧 30 帧。<!-- src: STATE.md 22:46; logs/cluster-report.md §4a --></li>
+    </ul>
+    <p>各单元在结果里的行（token，原版 → 交付）。单元的名字取自项目自己的场景名，这里按结果里的次序编号。</p>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>单元</th><th>原版 → 交付</th></tr></thead>
+      <tbody>
+        <tr><td>单元 1（这一组的两个单元之一）</td><td>37,041 → 7,959</td></tr>
+        <tr><td>单元 2（这一组的主单元，新的共用文件放在它的目录里）</td><td>43,120 → 14,117</td></tr>
+        <tr><td>单元 3</td><td>37,708 → 34,997</td></tr>
+        <tr><td>单元 4</td><td>21,985 → 17,482</td></tr>
+        <tr><td>单元 5</td><td>19,108 → 18,994</td></tr>
+        <tr><td>单元 6</td><td>2,908 → 1,529</td></tr>
+        <tr><td>单元 7</td><td>7,420 → 1,428</td></tr>
+        <tr><td>单元 8</td><td>2,427 → 1,936</td></tr>
+        <tr><td>新的共用文件（不在任何单元的行里）</td><td>26,694</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub"><b>读这张表要注意：</b>共用文件不算在任何单元的行里。八行加起来是 98,442，加上共用文件的 26,694 才是交付的 125,136；作业的总数是对的。单看单元 1 和单元 2 的两行，会读成少了 72.5%；连同它们共用的那个文件，这两个单元现在是 48,770 token，原来是 80,161，少了 39.2%。结果的单元表不把共用文件和它的单元放在一起显示，这一点没有改（第 6 节）；报告页在表下面写了一句“共用文件不在任何单元的行里”。<!-- src: logs/dedup-report.md, "The real job's delivery" (units; how to read the two units of the group), Open points item 3 --></p>
+    <h4>落在哪里</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/product_passages.py</code>（新，727 行）：找重复和分组。也可以不经过作业单独运行：<code>python -m nanolize.product_passages &lt;目录&gt; [--manifest 文件] [--depth N] [--least N] [--json]</code>。</li>
+      <li><code>src/nanolize/job_tools/product_shared.py</code>（新，288 行）：两个作业工具 <code>find_repeated_passages</code> 和 <code>settle_repeated_passages</code>；按作业的记录读这一层开没开、结没结算（<code>layer</code>）；这一层开着时怎么衡量（<code>measure</code>）；告诉这一组的作者什么（<code>told</code>）；一个单元的文件用到哪些共用文件（<code>used</code>）。</li>
+      <li><code>src/nanolize/strategies/product.py</code>：<code>_passages</code>，排在合并相同文件和各单元之间；结算过的层不会再打开（<code>_open</code>）。</li>
+      <li><code>src/nanolize/job_tools/product_steps.py</code>：一组的作者保存时的规则（只能写这一组的文件和那一个新文件，按组衡量信息量），以及告诉各单元的作者它们用到的共用文件。</li>
+      <li><code>src/nanolize/product_drafts.py</code>、<code>src/nanolize/rewrite.py</code>：新的拒绝原因 <code>product_outside_passages</code>。<code>src/nanolize/product_result.py</code>：结果里的 <code>passages</code>。<code>src/nanolize/prompts/prompts.json</code>：给这一组的作者的说明（<code>author.product.feedback.passages</code>）和几句加进现有说明里的话。<code>src/nanolize/strategies/controller.py</code>：不是产物作业的那种作业看不到这个键。</li>
+    </ul>
+    <p class="sub">规模：35 个文件，+3,910 −154，三个提交。<!-- src: logs/dedup-report.md, What changed --></p>
+    <h4>哪条规则由哪个测试守着</h4>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>规则</th><th>测试</th></tr></thead>
+      <tbody>
+        <tr><td>复制到两个单元里的段落找得到，不管缩进和空行；一个单元内部自己重复的不算</td><td><code>tests/test_product_passages.py</code>：<code>test_a_passage_copied_into_two_units_is_found_in_both_whatever_its_indentation_and_its_blank_lines</code>、<code>test_what_one_unit_repeats_inside_itself_is_not_repeated</code></td></tr>
+        <tr><td>每个文件都带的许可声明不是重复的段落</td><td>同一文件：<code>test_a_notice_that_every_file_carries_is_no_passage</code></td></tr>
+        <tr><td>省不到下限的组被放在一边</td><td>同一文件：<code>test_a_group_below_the_floor_is_left_out_as_small_and_takes_no_number</code>、<code>test_the_floor_is_four_hundred_characters_where_none_is_named</code></td></tr>
+        <tr><td>一组的作者只能改这一组的文件和那一个新文件</td><td><code>tests/test_product_shared.py</code>：<code>test_a_call_for_a_group_may_change_the_group_s_files_and_its_one_new_file_and_no_other_path</code></td></tr>
+        <tr><td>这一层开着时按组衡量，结算之后重新按单元衡量</td><td>同一文件：<code>test_a_save_measures_by_group_while_the_layer_is_open_and_by_unit_again_once_it_is_settled</code></td></tr>
+        <tr><td>结算之后共用文件归主单元</td><td>同一文件：<code>test_the_settle_ends_the_layer_and_the_shared_file_is_the_host_s_from_then_on</code></td></tr>
+        <tr><td>真实的工具在一个作业里找到三组时的次序和归属</td><td><code>tests/test_product_shared_groups.py</code>（9 个测试：仓库自带的例子多加两对头文件）</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">三个测试文件：<code>test_product_passages.py</code> 61 个测试，<code>test_product_shared.py</code> 16 个，<code>test_product_shared_groups.py</code> 9 个。<!-- src: logs/dedup-report.md, What changed -->在计算节点上，全部 44 个产物测试模块加它碰到的其他模块：1,724 个通过，3,255 个子测试通过，0 个失败，跳过 0 个。这一层的每条规则各拿掉一次：27 条里 27 条有测试失败；找重复那部分自己的 30 条里 30 条；多组测试的 17 条里 16 条（漏的一条是下面的第一个没改的地方）。<!-- src: logs/dedup-report.md, Verified -->它不是整个测试集，整个测试集由自动检查跑（第 12 节）。</p>
+    <h4>没有验证的，和有意没改的</h4>
+    <ul class="plain">
+      <li>没有一次由模型参加的作业跑过<b>多于一组</b>的这一层（影片宽的那一份就是为这个跑的，第 3 节）；没有一次肉眼一致的作业由模型跑过这一层。<!-- src: logs/dedup-report.md, Not verified --></li>
+      <li>几个常数（至少 6 行，至少 120 个字符，至少省 400 个字符，一组最多 120,000 个重复字符）只在这两份影片上看过，没有在别的项目上校准。<!-- src: logs/dedup-report.md, Not verified --></li>
+      <li>一组的作者调用花多少、省多少，只有上面这一个数据点。</li>
+      <li>有意没改的：给一组的作者的说明里，两个单元的名字不是主单元在前；结果里各单元那几行不含共用文件（共用文件的 token 记在组里，报告页在表下说明）；各组的修复用的是作业的同一份修复预算；<code>.hx</code> 不算头文件的后缀。<!-- src: logs/dedup-report.md, Open points --></li>
+      <li>挑错评审的发现和处理在第 9 节。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>E. 作者读到什么，超出上限时怎么办</h3>
+    <p><span class="pill good">主体已合并</span> 下面写的是分支上提交 <code>40bb3b06</code> 里的代码，和这个部分自己的记录。合并之后发现两套说明里有重复的句子（见“各部分的状态”）；已经改成一个模板加槽位并合并（<code>b0775989</code>）：一句话只在一处，逐帧相同的作业读到的文字逐字节不变。同一次交付里还有：修复时告诉作者图片为什么没量出来；给作者的那条量图片的命令带上 <code>--json</code>；写明“留哪些改动”是在哪里取舍的。<!-- src: STATE.md 20:58; DECISIONS.md D-authors-6, D-authors-7, D-authors-8 --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <ul class="plain">
+      <li><b>作者读哪一套说明，跟着封存的验收方式走。</b>封存为逐帧相同的作业（包括要求了肉眼一致、冻结时发现做不到的），作者读到的说明、反馈和修复时的话，和主分支逐字节相同。封存为肉眼一致的作业，换成另一套。<!-- src: DECISIONS.md D-authors-1 --></li>
+      <li><b>肉眼一致的作者被告知什么。</b>比较的是画面不是位：五个量各是什么，上限是多少，上限在冻结时定下，谁也改不了。逐帧相同时不许动的东西现在可以动，只要画面留在上限之内：浮点运算的顺序和中间值的类型，调用哪个数学函数，整数的宽度，累加和遍历的顺序，线程和进程怎么分工；可以把几个差不多的计算合成一个，去掉贡献看不出来的步骤，降低表和常数的精度，删掉只为别的尺寸服务的代码。</li>
+      <li><b>四样东西仍然不许动。</b>随机数的种子；编译器、它的选项和链接的库；编码器的命令和设置；交给编码器的东西，也就是图片的名字、数量、顺序、大小和格式。</li>
+      <li><b>反馈只有数字。</b>每次调用都给上限，以及“现在这个候选已经用掉多少”。修复时给得更细：每个输出用掉几成，哪个量最差，每个量的读数、上限和占比，超限的是哪几段帧，少了哪些图片，成片守住了没有。不给参考画面，不给任何摘要或隐藏取值。<!-- src: DECISIONS.md D-authors-3 --></li>
+      <li><b>作者可以自己量。</b>说明里给一条命令 <code>nanolize product-measure</code>：先留一份改动之前的渲染，再量改动之后的渲染和它之间的五个量。</li>
+      <li><b>一层的改动单独都不超、合起来却超了怎么办。</b>只在肉眼一致的作业里有这个问题。做法见下表。逐帧相同的作业照旧一个一个单元试。<!-- src: DECISIONS.md D-authors-4 --></li>
+    </ul>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th>步骤</th><th>做法（<code>src/nanolize/strategies/product.py</code> 的 <code>_fit</code>）</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1 单独比</td><td>每个单元的改动单独放在上一个通过的候选上比一次：它自己过不过，用掉上限的几成。</td></tr>
+        <tr><td class="id">2 排序</td><td>单独能过的，按“省下的字节除以用掉的上限”从高到低排；画面上完全看不出来的改动排在最前面。</td></tr>
+        <tr><td class="id">3 猜一组</td><td>从前往后取，取到用掉的份额加起来不超过一个上限为止，这一组一起比一次。份额并不能精确相加，所以这只是猜测，由这一次比较确认。这样“几个单元合在一起”的候选最多试两个；两个都超了，就只留排在最前面的那个单元，其余的逐个加上去试。<!-- src: DECISIONS.md D-authors-5; logs/contract-report.md §5 --></td></tr>
+        <tr><td class="id">4 逐个加</td><td>没进这一组的单元逐个加上去比：留在上限之内就保留；否则退回它的作者一次，告诉他加上他的改动之后读数是多少；再不行就放回原样。</td></tr>
+        <tr><td class="id">5 单独就超的</td><td>和任何作业一样：退回作者修，修不好放回原样。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">“省下的”用的是文件的字节数，不是 token：这一步的取舍要能只从作业的记录里算出来。代价有写在代码里的上限：一层里有 n 个改过的单元时，这一层自己的那次比较之后，最多再比 n × (2 + 修复次数的上限) + 2 次（3 个单元 14 次，5 个单元 22 次）；一个一个试最多是 n × (1 + 修复次数的上限) 次。在上限之内的一层和以前一样只比一次。<!-- src: logs/contract-report.md §5, Render cost -->同样的几层一个一个试实际要比多少次，没有量。</p>
+    <h4>落在哪里，由哪些测试守着</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/prompts/prompts.json</code>：肉眼一致的作业的说明由共用的模板加十一段只属于它的文字拼成：<code>author.product.prompt.aim.visual</code>、<code>author.product.task.held.visual</code>、<code>author.product.task.roles.visual</code>、<code>author.product.task.budget.visual</code>、<code>author.product.fidelity.visual</code>、<code>author.product.fidelity.settled</code>、<code>author.product.running.compare.visual</code>、<code>author.product.running.left.visual</code>、<code>author.product.feedback.match.visual</code>、<code>author.product.feedback.difference.compared.visual</code>、<code>author.product.feedback.difference.correct.visual</code>（名字取自最终提交的这个文件；第一次交付时是七段整段的说明，之后改成了模板加槽位）。所有给模型读的文字仍然只在这一个文件里。<!-- src: src/nanolize/prompts/prompts.json read at 617ed920 --></li>
+      <li><code>src/nanolize/execution.py</code> 的 <code>compares_visually</code>：读封存的契约，决定给作者哪一套说明。<code>src/nanolize/rewrite.py</code> 的 <code>runner_prompt</code>：拼出说明。</li>
+      <li><code>tests/test_product_authors.py</code>：例如 <code>test_an_exact_job_s_author_reads_byte_for_byte_what_it_read_before_there_were_visual_texts</code>（逐帧相同的作业读到的和以前逐字节相同）、<code>test_what_an_exact_comparison_forbids_is_open_and_four_things_stay</code>（放开了什么，哪四样不许动）、<code>test_a_repair_of_a_visual_job_is_told_what_every_figure_reads</code>（修复时的反馈）。</li>
+      <li><code>tests/test_product_fit.py</code>：例如 <code>test_units_that_are_within_the_bounds_each_and_outside_together_are_kept_by_what_they_save_for_what_they_use</code>、<code>test_a_change_the_pictures_do_not_show_is_kept_before_one_that_saves_more_and_shows</code>、<code>test_the_journal_of_a_job_that_compares_exactly_is_main_s_line_for_line</code>（逐帧相同的作业一步都没有变）。</li>
+    </ul>
+    <p class="sub">合并的那个提交在计算节点上、从干净的副本跑的检查：1,258 个通过，3,029 个子测试通过，跳过 0 个；每条规则各拿掉一次，57 条里 57 条有测试失败。没有验证的：当时还没有真实的肉眼一致作业，测试里的比较结果是照着 B 部分的形状手写的。<!-- src: STATE.md 19:10 -->最后的交付：这个部分自己的 13 个模块 491 个通过；合并后的树上 58 个模块 1,903 个通过，1 个失败（节点上那个试渲染的测试），跳过 0 个；规则各拿掉一次，80 条里 80 条、13 条里 13 条有测试失败。<!-- src: STATE.md 20:58 --></p>
+  </div>
+
+  <div class="panel">
+    <h3>F. 报告里的证据</h3>
+    <p><span class="pill good">两部分已合并</span> 下面写的是分支上的代码：主体 <code>9bb15fb4</code>，和“公开发布的报告不带画面”（4 个提交，合并后分支在 <code>fb6cf33c</code>）。后者的做法：报告里有画面的交付生成两份站点，本机的一份带画面，另一份给发布用、不读任何图片；设了发布仓库时只发布后一份；<code>publish_report_site</code> 拒绝发布清单里列有 <code>evidence/</code> 下文件的站点。<!-- src: STATE.md 20:24 -->之后合并的还有：读“每次比较各留一份图片”；运行页只给出清单里列着的图片；复制图片时整张重写、只留图片本身；带画面的站点自己写明不能公开（<code>public_safe: false</code>），给发布用的那一份写 <code>true</code>，发布工具两样都查；报告的第一句和表里写出读数最高的是哪条命令、上限是不是放宽过的。<!-- src: STATE.md 20:42, 21:05, 21:26, 21:37 -->最后的交付在 21:49。对着真实的肉眼一致代码的测试（<code>tests/test_product_visual_report.py</code>，一个新文件）在肉眼一致部分合并之后拣入分支（21:55）。<!-- src: STATE.md 21:49, 21:55 --></p>
+    <h4>一次运行现在有什么不同</h4>
+    <ul class="plain">
+      <li><b>肉眼一致的作业，报告页上有画面。</b>每个输出最多三帧，每一帧三张图：原版的、候选的、放大的差异。原版和候选可以并排看，也可以在原地来回切换。旁边是这一帧属于哪个量、放大了多少倍。</li>
+      <li><b>画面只留在本机。</b>带画面的是本机的报告和本机的运行页。作业开始时设了“把报告发布到一个公开仓库”的，发布出去的那一份不带任何画面，页面上写明画面被留下了、在哪里。原因和留给您的决定见第 11 节。<!-- src: DECISIONS.md D-lead-16 --></li>
+      <li><b>行级覆盖和重复段落各有一块。</b>按单元列出数了多少行、多少没运行；列出每一组重复段落的去向。</li>
+      <li><b>没有这些记录的报告，数据文件和以前逐字节相同</b>；页面文件本身不是，因为页面的脚本是内嵌的，变长了。<!-- src: DECISIONS.md, the correction to D-report-1; logs/report-review-triage.md A10 --></li>
+      <li><b>画面进报告之前的检查。</b>只复制普通文件、格式完好的 PNG、而且字节的摘要等于比较时记下的那个；图片里能藏文字的部分被去掉；每张不超过 16 MiB，整个报告的画面不超过 96 MiB；被放弃的张数会在页面上说明。<!-- src: DECISIONS.md D-report-1 --></li>
+    </ul>
+    <h4>落在哪里，由哪些测试守着</h4>
+    <ul class="plain">
+      <li><code>src/nanolize/product_evidence.py</code>（新）：读这三种记录的唯一一处，只放行名单上的内容；复制图片时的检查。</li>
+      <li><code>src/nanolize/report_site.py</code>、<code>src/nanolize/job_tools/deliver.py</code>：把记录交给报告。<code>src/nanolize/run_dashboard.py</code>：运行页多一条只读的图片路由。<code>src/nanolize/assets/report.js</code>、<code>report.css</code>：页面上的三块。</li>
+      <li>测试：<code>tests/test_product_evidence.py</code>（最终提交上 34 个；第一次交付时 16 个）、<code>tests/test_product_report_evidence.py</code>（16 个；当时 5 个）、<code>tests/test_product_delivery_evidence.py</code>（5 个；当时 3 个，其中一个是仓库自带例子的一次真实交付）、<code>tests/report-evidence.test.cjs</code>（10 个；当时 7 个）。<!-- src: logs/report-report.md, "What changed", the row Tests; the four files counted at 617ed920 -->例如 <code>test_a_copy_of_a_picture_holds_the_chunks_that_make_it_and_no_text</code>、<code>test_a_delivery_without_the_records_has_the_report_it_always_had</code>。</li>
+      <li>每条规则各拿掉一次：85 次，第一遍有 84 次被测试发现，漏掉的一条（PNG 文件头的检查）补了测试之后是 85 次里 85 次。<!-- src: logs/report-report.md, "What is verified" 4 -->没有一个原有的测试被改动。</li>
+    </ul>
+    <h4>当时还没有验证的</h4>
+    <ul class="plain">
+      <li>没有对着 A、B 两部分的真实代码跑过，用的是按约定的形状自己写的样本数据。</li>
+      <li>没有在浏览器里打开过这一页：并排和切换的版面没有看过。</li>
+      <li>没有真实的肉眼一致作业，所以没有一张真实的证据图片走过这条路。<!-- src: logs/report-report.md, "What is NOT verified" --></li>
+    </ul>
+    <p class="sub">合并的那个提交在计算节点上：17 个模块 491 个通过，436 个子测试通过，跳过 0 个；JavaScript 631 个测试里 628 个通过，0 个失败，3 个跳过；每条规则各拿掉一次，111 条里 111 条有测试失败（这个数是最后两次变基之前的）。<!-- src: STATE.md 19:17 -->“公开发布的报告不带画面”合并的那个提交（<code>fb6cf33c</code>）：Python 22 个模块 589 个通过，0 个失败，跳过 0 个；JavaScript 632 个测试里 629 个通过，0 个失败，3 个跳过；新的 30 条规则各拿掉一次，30 条有测试失败（这个数是最后一个小提交之前的）。<!-- src: STATE.md 20:24; logs/report-review-triage.md section C -->之后各次合并时这个部分自己报的：25 个模块 694 个通过；7 个模块 266 个通过；12 个模块 350 个通过；27 个模块 744 个通过；都是 0 个失败、跳过 0 个。<!-- src: STATE.md 20:42, 21:05, 21:26, 21:37 -->最后的交付时（<code>b0c3e3ba</code> 上，计算节点，干净的树）：Python 33 个模块 837 个通过，861 个子测试，跳过 0 个；JavaScript 638 个测试里 635 个通过，0 个失败，3 个跳过（一个扩展的三个测试，那台机器的 Node 加载不了它）。JavaScript 这一轮是在合并之前的一棵树上跑的；那棵树和 <code>b0c3e3ba</code> 之间没有脚本、样式或页面文件不同。<!-- src: logs/report-review-triage.md section D; STATE.md 21:49 --></p>
+    <h4>这个部分交付时留下的，照它写的</h4>
+    <!-- src for the list: logs/report-review-triage.md section D, "Left" 1 to 12 and "Not verified"; the file's size on the merged head: skills/nanolize-product/SKILL.md read at f580e3b3 -->
+    <ol>
+      <li>运行页还不写读数最高的那个量是在哪条命令上读到的，也不写上限是不是放宽过的；报告页和交付的第一行写。</li>
+      <li>重复段落那一层结算之后，在交付的尺寸上，一个改动被重新放上去的单元仍可能显示“放回过一个文件”：作业的日志不记这样一步是朝哪个方向走的。</li>
+      <li>报告里读“从没运行的行”和“重复的段落”的代码，测试用的是手写的记录，不是作业自己的函数写出的记录。</li>
+      <li>评审发现第一版里有 17 条规则没有测试守着，这 17 条没有逐条过一遍。</li>
+      <li>最后几个提交之后没有在浏览器里看过页面；没有一帧真实的 1920×1080 的画面走过报告。</li>
+      <li>报告里图片的大小上限（一张 16 MiB，一份报告 96 MiB）还是最初定的值。</li>
+      <li>带着不认识的关键数据块的图片文件，会被去掉那一块之后复制，而不是被拒绝。</li>
+      <li>这次改动之前建的作业目录里，带画面的站点的清单仍写着可以公开；发布工具按文件名拒绝它。</li>
+      <li>产物记录里有不是 UTF-8 的文件名时，报告的生成会失败（交付不受影响），而且是在这个部分的任何读取代码运行之前。</li>
+      <li>指南里没有一句话讲“量了但不约束”的量；页面上有。</li>
+      <li>评审的小问题里没做的：一处措辞，几个和报告站点重复的辅助函数，图片在浏览器里加载不出来时没有提示。</li>
+      <li>该加进产物技能文件的那一句话没有加：这个文件必须小于 24,000 字节，它交付时写的是 23,986；合并之后的分支上这个文件是 23,999 字节。</li>
+    </ol>
+    <p class="sub"><b>这个部分写明没有验证的：</b>一次真实的肉眼一致作业一直走到带画面的报告；一次真实的发布（没有一次运行设了报告仓库）；整个 Python 测试集（跑的是 33 个模块）；在最后的提交上把全部规则再各拿掉一遍（每一批是在它当时的提交上做的：30、22、55、16、48、9、32、10、17 条）；真实的比较在写不出图片时是否写下 <code>evidence_error</code>；在浏览器里看页面。</p>
+  </div>
+
+  <div class="panel">
+    <h3>G. 技能和文档</h3>
+    <p><span class="pill good">已合并</span> 主机靠读技能的说明来行动，所以默认行为的改变主要落在这些文字上。它们和 A 部分一起合并。</p>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th>文件</th><th>改了什么</th></tr></thead>
+      <tbody>
+        <tr><td><code>skills/nanolize/SKILL.md</code></td><td>入口：选项列表里加上 <code>accept=</code> 和 <code>sizes=</code>，写明默认值，写明 <code>accept=exact sizes=all</code> 是以前的产物运行。</td></tr>
+        <tr><td><code>skills/nanolize-product/SKILL.md</code></td><td>主机怎么做：<code>sizes=one</code> 时只声明一条成片命令（规则见第 4 节）；只有 <code>accept=exact</code> 才往声明里写 <code>accept</code>；冻结之后告诉用户封存的是哪一档；写结果时先写哪一档，要求的和实际的不同就说明原因；“没有保证的事”里加上别的尺寸和不逐帧相同。</td></tr>
+        <tr><td><code>skills/nanolize-product/references/trial-answer.md</code>、<code>skills/nanolize-run/references/events-and-results.md</code>、<code>owner-checks.md</code></td><td>参考页：新的事件名 <code>product_match_visual</code>、<code>product_within_bounds</code>，肉眼一致下用户该检查什么，两种声明的例子。</td></tr>
+        <tr><td><code>docs/product-mode.md</code></td><td>使用说明：开头写明默认变了；三档各保证什么；新的一节“Visual acceptance”，有五个上限、适用的项目和八个原因的代码。</td></tr>
+        <tr><td><code>docs/manual.md</code>、<code>docs/manual.zh-CN.md</code>、<code>docs/job-tools.md</code>、<code>docs/prompts.md</code>、<code>examples/product_video/README.md</code></td><td>跟着改的句子和由脚本生成的页面。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">这些句子由 <code>tests/test_product_entry.py</code> 逐句固定；生成的页面由仓库自己的两个同步脚本核对过。<!-- src: logs/contract-report.md §1.1, "Options and documents" -->B 到 F 各部分也给这些文档加了各自的段落。最终提交和主分支相比，文档和技能一共改了 16 个文件（+1,050 −200 行）。括号里是每个文件有改动的行数（增加和删除合计）：产物模式的说明 <code>docs/product-mode.md</code>（352），提示词清单 <code>docs/prompts.md</code>（116），作业工具的说明 <code>docs/job-tools.md</code>（65），运行页面的说明 <code>docs/run-page.md</code>（20），中英文两份手册（各 9），四个由脚本生成的示例页面（117、117、117、110）；技能方面，<code>skills/nanolize-product/SKILL.md</code>（87）和它的一份参考（13），<code>skills/nanolize-run</code> 的两份参考（50、49），<code>skills/nanolize/SKILL.md</code>（15），<code>skills/simplify-code/SKILL.md</code>（4）。<code>README.md</code> 没有改。<!-- src: a read-only git diff (stat form) between 903de3b5 and 617ed920 limited to docs, skills and README.md, run for this page --></p>
+  </div>
+</section>
+
+<section id="e2e">
+  <h2>3. 端到端验证</h2>
+  <p>每个测试项目真实地跑一遍 nanolize（调用模型），交付之后在 nanolize 之外从干净的副本重新渲染，再和原版比。运行分三种：主分支上的两次对照；行级覆盖和跨单元共用段落这两个部分交付之前、在它们自己的分支上各跑的一次（表里叫“中间提交”）；合并之后在分支上跑的端到端。端到端里要跑几个小时的四次是分阶段开始的：一次完成并交付（浏览器页面），一次因为内存不够没有交付就被终止（Blender 第一次），另外两次和一次中间提交上的运行在 21:58 被机房的维护切断（紧接着的这一块）；被切断的中间提交上的那一次（影片忠实的一份）之后在登录用的机器上继续，22:28:36 交付。最终提交上的三次小运行也在登录用的机器上，都已交付。计算节点 22:58:58 回来之后，另外几次在节点上开始或继续，这一页发布时还在进行。这一节写的是世界协调时 23:23 的情况，记录读到 23:18。</p>
+
+  <div class="panel">
+    <h3>21:58 的维护切断了三次真实运行</h3>
+    <!-- src for the panel: STATE.md 22:00 entry; DECISIONS.md D-lead-26, D-lead-27, D-blender-21; logs/integration-review-1.md I-36; logs/blender-judge-report.md §4.1, §4.4, §4.5 -->
+    <p><b>发生了什么。</b>世界协调时 21:58，机房的管理员收回了全部 CPU 计算节点做系统更新，取消了上面所有的作业，事先没有通知；不是这次工作造成的。当时说节点最迟两天后交还，可能更早；交还之前没有任何作业能开始。22:25 起节点开始陆续交还：22:27 时 56 台里回来 2 台，马上被别的用户占满。<!-- src: STATE.md 22:00, 22:28 -->22:58:58，这次工作排着队的作业开始运行，离节点被收回一个小时；23:01 时 56 台里回来 53 台。<!-- src: STATE.md 23:02 -->被取消的有三次正在跑的真实运行，另有四轮测试（其中一轮还没开始）和一次外部复核。各次运行的记录都是完整的。</p>
+    <div class="scroll"><table>
+      <thead><tr><th>运行</th><th>开始的提交</th><th>结束时在哪一步</th><th>到那时为止显示了什么</th><th>之后</th></tr></thead>
+      <tbody>
+        <tr><td class="id">影片忠实的一份（5 个镜头，代码不改；跑重复段落那一层的那次）<br><span class="pill crit">21:58 被维护切断</span><br><span class="pill good">继续之后 22:28:36 交付</span></td><td><code>8639d340</code>（中间提交）</td><td>各层都做完；第二层之后的抽帧比较相同（21:56:28）；成片尺寸上的比较刚开始，离交付只差这一次比较。</td><td>去重那一层留下 1 组，两个文件 79,816 → 53,989 token；之后第一层、第二层的精简都合并。抽帧的小命令比了四次（第一个候选，去重之后，第一层之后，第二层之后），都和原版逐字节相同。到切断时，<b>成片命令只在第一个候选上比过</b>。作者会话 9 个，都正常结束，都在切断之前。</td><td>不等节点，在登录用的机器上继续，用这次运行自己的提交和运行环境：22:17:15 发出请求，22:21:53 继续被接受，只重做了被切断的那一次比较。成片命令在最后的候选上（带着这一组改动和八个单元的改动）和原版逐字节相同（22:22:01 到 22:28:34，渲染 330.8 秒；在节点上是 216 秒）。<b>22:28:36 交付，逐帧相同</b>：渲染需要的 171,717 token → 125,136（72.9%）。细节见下面大表和第 2 节 D。<!-- src: logs/dedup-report.md, "The real job's delivery"; logs/cluster-report.md §4a (the end of the film part), §7; STATE.md 22:29 --></td></tr>
+        <tr><td class="id">影片宽的一份（9 个镜头的变体）<br><span class="pill crit">21:58 被维护切断</span><br><span class="pill warn">23:05:54 继续，正在进行</span></td><td><code>b33b41b9</code></td><td>在重复段落那一层：25 组里先给 20 组各开了一个作者会话，16 个已经结束，4 个在写；另外 5 组还没有轮到。</td><td>封存为逐帧相同（原因 <code>no_encoder_command</code>：渲染的记录里没有哪一步是单独“从图片做出成片”的）；第一个候选在抽帧和整片上都相同；16 个互为副本的文件换成了引用，抽帧比较相同；找到 25 组重复段落。<b>没有任何一组的结论</b>：那次调用没有结束，没有一组的改动被存成候选、被比较或者被结算。花费按同一份统计是 24.62 美元、21 次调用。</td><td>节点回来之后在它自己的提交上继续：23:04:44 发出请求，23:05:54 继续被接受，20 个作者会话 23:07:16 起重新在跑（先前已经结束的 16 个会话的成果有没有被接着用，不知道）。正在进行，结束后这一页会更新。<!-- src: STATE.md 23:07, 23:10; logs/cluster-report.md §7.4 --></td></tr>
+        <tr><td class="id">Blender 正式的一次（48 帧）<br><span class="pill crit">21:58 被维护切断</span></td><td><code>c6342cf0</code></td><td>21:54:51 刚封存，第一个候选正在渲染；21:57:57 被取消，没有一个作者被调用过。</td><td>在真实的 1920×1080 画面上封存为肉眼一致：量在编码器读入的图片上（48 张），第 1 版上限，记录了编码步骤，没有上限被放宽；63 个文件，12 个单元。封存它的提交早于“小命令的闪烁只量不约束”那个改动，所以它的契约对抽帧命令也约束闪烁。</td><td>不继续：继续的话，会在只够一次渲染的作业里碰到第一次那样的内存问题。改为在最终提交上新开一次 24 帧的，作业按三次渲染同时跑申请内存；节点回来之后 23:02:54 发出请求，正在进行（下面大表）。<!-- src: STATE.md 23:07 --></td></tr>
+        <tr><td class="id">Blender 第一次（24 帧）<br><span class="pill warn">维护之前就结束了</span></td><td><code>78c5233d</code></td><td>21:43:41 因为内存被终止：第一层的三个作者在两分钟之内各自开始了一次渲染。</td><td>封存为肉眼一致（原版两次渲染逐字节相同，没有上限被放宽）；第一个候选在抽帧和成片上都和原版相同；带计数的渲染 901 秒，7 个文件里的 10 个函数、15 个文件里的 30 段行在任何一帧里都没运行。</td><td>不在旧提交上重开；由上面那次新开的 24 帧代替。</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>所以到现在为止：</b>没有一次 Blender 运行走到作者交回结果（最终提交上新开的一次正在进行）。交付过的肉眼一致作业有两次，是最终提交上的同一个小图片项目，两个代理各主持一次（22:14:15 和 23:01:40；下面大表最后一行）；两次的交付都和原版每一帧相同，没有用到任何上限。还没有一次真实作业里，模型的改动以“在上限之内、但不相同”被接受。两次 Blender 运行显示了的，就是上表第四栏里的那些，不多。分阶段开始的长运行里完成并交付的是浏览器页面那一次（封存为逐帧相同）。中间提交上的影片忠实的一份在继续之后也交付了（逐帧相同）：这是第一次有带着一组重复段落改动的作业交付，但它不在最终提交上，也不是肉眼一致。<!-- src: logs/cluster-report.md §7.1, §7.3; STATE.md 23:02 --></p>
+    <p><b>最终提交上的端到端证据</b>是在登录用的机器上主持的几次小运行，一次一个：一个小的图片项目（肉眼一致）由两个代理各主持一次，仓库自带的例子由 Codex 主持一次。三次都已交付：图片项目由 Claude 主持（22:14:15）和由 Codex 主持（23:01:40），都封存为肉眼一致；仓库自带的例子（22:52:23），逐帧相同。C++ 小样原来也排在这台机器上；节点回来之后改在计算节点上跑，处理器数和主分支那次相同，正在进行。<b>这几次运行和计算节点上的运行不是同一种环境</b>：这台机器是 4 个处理器、24 GiB 内存，和同一位用户的其他会话共用（计算节点上一次运行有 32 个处理器、53 到 64 GiB）；每次渲染只给 1 个处理器；沙箱在这台机器上没有自己的进程空间（机器不许，nanolize 自己退回去），文件的隔离和进程记录照常。影片忠实的一份也在这台机器上继续，22:28:36 交付（它只差一次成片比较和交付；整个运行的进程在这台机器上内存最多用到 1.93 GiB）。Blender、浏览器页面和影片宽的一份在这里跑不了；节点回来之后，新的 Blender 运行和影片宽的一份在计算节点上进行，结束之后这一页再更新。<!-- src: logs/cluster-report.md §7; DECISIONS.md D-lead-27, D-lead-28 --></p>
+    <p class="sub">一起被取消的测试和复核：负责合并的会话在 <code>f580e3b3</code> 上的那一轮测试没能开始；体积数字的修正上的产物测试模块跑到 79% 时被切断，到那时没有显示失败（不算结果）；作业次序那个部分在它自己的合并提交上跑的产物测试到 99% 时被切断，有一个失败标记，名字没有读到；报告那个部分在 <code>f580e3b3</code> 上的 34 个模块跑到 71% 时被切断，当时已有两个失败的测试，名字没有读到；浏览器页面抽帧命令的外部复核当时没有做完（节点回来之后重做了，相同；下面大表）。最终提交的测试证据因此首先是拉取请求的自动检查，它不用这些节点：23:04:42 全部通过（第 12 节）。节点回来之后，负责合并的会话那一轮测试在最终提交上跑了：2,366 个通过，3 个失败，跳过 0 个（第 12 节）。<!-- src: STATE.md 23:07, 23:18 -->在登录用的机器上一个模块一个模块地跑过的：体积修正的三个模块在最终提交上 43、22、11 个通过，跳过 0 个；报告那个部分把它的 34 个模块在最终提交上各单独跑了一遍：854 个通过，另有 878 个子测试，跳过 0 个，失败 0 个。它在节点上被切断的那一轮里的两个失败没有重现：那份日志里没有名字，它认为是节点被收回前的负载造成的，这一点没有证明。<!-- src: STATE.md 22:02, 22:12, 22:15, 22:28, 22:54; DECISIONS.md D-dedup-26 --></p>
+  </div>
+
+  <div class="panel">
+    <div class="scroll"><table class="fixed c5e">
+      <thead><tr><th>测试项目</th><th>验收方式（封存的）</th><th>需要的文件 token，前 → 后</th><th>用时</th><th>交付后在 nanolize 之外重新渲染，比较的结果</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="id">C++ 小样<small>一条 6 秒、144 帧的成片；用 Clang 编译；画面直接传给编码器</small></td>
+          <td><b>主分支：</b>逐帧相同。主机自己声明了 3 条命令（一条宽 512 的小尺寸命令，两条成片命令）和一个宽度的取值范围（64 到 1024，每 32 一档）；作业另抽了 2 个隐藏取值。5 条命令的成片都和原版逐字节相同；4 次尝试，没有文件被放回原样。<!-- src: logs/cluster-report.md §3, the numbers of the baseline --><br><b>中间提交（选项和行级覆盖）：</b>同一句请求。要求肉眼一致，封存逐帧相同，写的原因是 <code>no_pictures</code>。这个原因在这个提交上说明不了这个项目：那时分支里还没有肉眼一致这一档，凡是要求肉眼一致的作业都按逐帧相同封存，写同一个固定的原因。主机只声明了 1 条成片命令，没有取值范围。<!-- src: logs/cluster-report.md §4a --><br><b>最终分支：</b>同一句请求，一字不差，处理器数和主分支那次相同。主机自己只声明了 1 条命令（主分支那次的主机声明了 3 条）。已经封存：要求肉眼一致，封存逐帧相同，原因 <code>no_encoder_command</code>，这一次是从渲染的进程记录里读出来的。把画面经管道直接交给编码器的项目按逐帧相同验证，原因写的是：写出成片的那一步不能单独重新运行。所以和中间提交相比不是退步：同一个项目、同一条命令，只是原因现在是读出来的。这次运行正在计算节点上进行（开始于 23:04:06），结束后这一页会更新。<!-- src: logs/cluster-report.md §4a (the reason on the final commit), §7.4; STATE.md 23:07, 23:10 --></td>
+          <td><b>主分支：</b>原版 39,231 token；渲染读到的 11 个文件 37,335 token，2 个单元；交付 15,054 token，是需要的 40.3%。跟踪的 14 个文件留下 5 个。<!-- src: logs/cluster-report.md §3, the numbers of the baseline --><br><b>中间提交：</b>交付 14,672 token，是需要的 39.3%；14 个文件留下 7 个。<!-- src: logs/cluster-report.md §4a -->比主分支少的 382 token 不能归到行级提示头上：两次的声明不同，各只跑了一次。<br><b>最终分支：</b>正在进行，还没有结果。</td>
+          <td><b>主分支：</b>从请求到完成 58 分 46 秒。其中：找命令和试渲染 10 分 9 秒，冻结 12 分 53 秒，第一个候选的比较 6 分 25 秒，作者 21 分 32 秒，最后的比较 6 分 7 秒。<!-- src: logs/cluster-report.md §3 --><br><b>中间提交：</b>29 分 23 秒。其中：找命令和试渲染 6 分 56 秒，冻结 3 分 27 秒，带计数的那次渲染 1 分 52 秒，作者 13 分 12 秒。<!-- src: logs/cluster-report.md §4a -->短下来主要是因为要渲染的命令少了。<br><b>最终分支：</b>正在进行，还没有结果（23:04:06 发出请求）。</td>
+          <td><b>主分支：</b>原版和交付的代码各自渲染两条成片命令：成片文件的摘要相同，解码后的 144 帧各自相同。<!-- src: logs/cluster-report.md §3, "Rendered again OUTSIDE nanolize" -->没有在另一台节点上渲染。<br><b>中间提交：</b>原版和交付的代码渲染出同一个文件（5,220,230 字节，144 帧各自相同，声音相同），它也就是主分支那次的成片。<!-- src: logs/cluster-report.md §4a --><br><b>最终分支：</b>还没有交付，没有可复核的东西。</td>
+        </tr>
+        <tr>
+          <td class="id">那部 C++ 影片的一部分，两个版本<br><span class="pill crit">两次运行都在 21:58 被维护切断</span><br><span class="pill good">忠实的一份继续之后 22:28:36 交付</span><br><span class="pill warn">宽的一份 23:05:54 继续，正在进行</span><small>忠实的一份：5 个镜头，528 帧，22 秒。宽的一份：9 个镜头，1,134 帧，47.25 秒。都按 960×480 渲染<!-- src: logs/projects-report.md §1 -->；画面经管道传给编码器</small></td>
+          <td><b>主分支：</b>没有跑真实的作业。只用主分支的试渲染（不调用模型）走了一遍：两份都能开始作业，比较的那条命令渲染两次相同。<!-- src: logs/projects-report.md §1.4 --><br><b>中间提交（忠实的一份，主分支加去重的第一部分）：</b>逐帧相同。主机该怎么声明是在说明里给的；声明了一条成片命令和一条抽帧命令。结果的第一行（逐字）：<code>Exact mode: every render of the delivered code is identical to the original's, frame by frame (2 commands). Code size is reported separately.</code><!-- src: logs/dedup-report.md, The real run, "The real job's delivery"; logs/cluster-report.md §4a --><br><b>分支上（宽的一份）：</b>主机只声明了一条成片命令和一条抽帧命令。<!-- src: logs/cluster-report.md §5.1 -->要求肉眼一致，封存为逐帧相同，原因是 <code>no_encoder_command</code>：成片由一个拼接的步骤写出，声音经管道从它的标准输入进来，所以检查在看图片之前就停了。<!-- src: STATE.md 20:51 --></td>
+          <td><b>主分支的试渲染：</b>忠实的一份需要 35 个文件，171,717 token，8 个单元；宽的一份需要 148 个文件，533,724 token，19 个单元。<!-- src: logs/projects-report.md §1.4 --><br><b>中间提交（忠实的一份）：</b>去重那一层留下 1 组，两个文件 79,816 → 53,989 token。<!-- src: logs/dedup-report.md, The real run -->之后各单元的第一层（5 个作者）合并，抽帧比较相同（20:54）；放共用文件的那个单元的作者把共用文件又改小了；第二层（3 个作者）合并，抽帧比较相同（21:56:28）。<b>到这里为止，带着这一组改动的候选只在抽帧的小命令上比过</b>（去重之后、第一层之后、第二层之后各一次，都和原版逐字节相同）；成片命令只在第一个候选上比过。带着改动的候选在成片尺寸上的第一次比较 21:56:28 开始，21:58 被维护切断。这次运行不等节点，在登录用的机器上继续（22:21:53 被接受），只重做这一次比较。<!-- src: logs/dedup-report.md, The real job at the cut; STATE.md 22:10; DECISIONS.md D-lead-28, D-dedup-26 -->候选文件的大小：425,419 → 368,287（去重之后）→ 309,361（第一层之后）→ 298,271 字节（第二层之后）。<!-- src: logs/dedup-report.md, The real job at the cut --><b>成片命令在最后的候选上（带着这一组改动）：和原版逐字节相同</b>，22:22:01 到 22:28:34，在登录用的机器上。这样六次比较都相同。<b>交付（22:28:36）：</b>原版 177,553 token，渲染需要 171,717，交付 125,136，是渲染需要的 72.9%；八个单元都变小了，没有文件被放回；这一组留下，新增 1 个共用文件（26,694 token）。44 个文件 → 28 个，+1,976 −4,981 行，尝试 12 次。72.9% 里重复段落那一层只是一部分：它拿掉的 25,827 是整个作业拿掉的 46,581 的 55.4%（第 2 节 D）。这次运行不显示“这一层之后马上比较交付的命令”那处修正：它的代码早于那处修正。<!-- src: logs/dedup-report.md, "The real job's delivery"; logs/cluster-report.md §4a (the end of the film part), §7; STATE.md 22:29 --><br><b>分支上（宽的一份）：</b>作业读到 148 个文件，19 个单元。16 个互为副本的文件不经作者就换成了引用，抽帧比较相同。<!-- src: STATE.md 20:51; logs/cluster-report.md, Run table #7 -->交付多少：还没有结果：这次运行 21:58 被维护切断，23:05:54 在计算节点上继续，正在进行，结束后这一页会更新。<br><b>重复段落：</b>21:34 找到 25 组（50 个文件，没有一个文件在两组里；可省 196,731 个字符）。一次调用最多 20 个请求，所以先给其中 20 组各开一个作者会话（21:36:43 起，四个同时写），另外 5 组还没有轮到。21:58 被维护切断时 16 个会话已经结束，4 个在写；这次调用没有结束，所以没有一组的改动被存成候选、被比较或者被结算：<b>没有任何一组的结论</b>。节点回来之后继续（23:04:44 发出请求，23:05:54 被接受）：20 个作者会话 23:07:16 起重新在跑；先前已经结束的那 16 个会话的成果有没有被接着用，不知道。<!-- src: STATE.md 23:10 --><!-- src: logs/dedup-report.md, The wide film at the cut; logs/cluster-report.md, Run table #7 -->留下和放回几组：还没有结果，这次运行结束后更新。</td>
+          <td><b>主分支的试渲染：</b>忠实的一份 460 秒（8 个处理器），宽的一份 1,075 秒（12 个处理器）。一次比较：忠实的一份抽帧 96 秒、整片 267 秒；宽的一份抽帧 174 秒、整片 725 秒。<!-- src: logs/projects-report.md §1.4 --><br><b>分支上（宽的一份）：</b>冻结 29 分 42 秒（两条命令各渲染两次，成片每次相同，一次 580.3 秒）；第一个候选在抽帧和整片上都相同（32.1 秒、581.3 秒）。<!-- src: STATE.md 20:51, 21:07 -->全程：还没有结果：19:58:12 发出请求，21:57:57 被维护切断，23:05:54 继续，正在进行。<br><b>中间提交（忠实的一份）：</b>19:09:44 发出请求，21:57:59 被切断，22:21:53 在登录用的机器上继续，22:28:36 交付：从请求到交付 3 小时 18 分 52 秒，其中 24 分钟是中断和等待。最后那次成片渲染在登录用的机器上 330.8 秒（节点上 216 秒）。<!-- src: logs/cluster-report.md, Run table #4, §4a; STATE.md 22:29 --></td>
+          <td><b>作业之前：</b>两份各自从干净的副本渲染，成片逐字节相同：忠实的一份 4 份副本（其中一份在另一台节点上），宽的一份 2 份副本（同一台节点）。<!-- src: logs/projects-report.md §1.3 --><br><b>交付之后（宽的一份）：</b>还没有交付，没有可复核的东西；这次运行结束后这一页会更新。<br><b>交付之后（忠实的一份）：</b>在 nanolize 之外，从两份干净的副本，用最终提交的比较代码：每个输出都逐字节相同。成片 528 帧，每一帧的摘要相同，声音相同；抽帧 30 帧。<!-- src: STATE.md 22:46; logs/cluster-report.md §4a --></td>
+        </tr>
+        <tr>
+          <td class="id">Blender 镜头的片段<br><span class="pill crit">两次都没有交付</span><br><span class="pill warn">最终提交上新开的一次正在进行</span><small>1920×1080；每一帧先存成图片再编码；带降噪器。跑了两次：第一次是从第 833 帧起的 24 帧，正式的一次是 48 帧（第 833 到 880 帧，1.2 秒）。<!-- src: logs/cluster-report.md §5; logs/blender-report.md §3, §4.5 --></small></td>
+          <td><b>主分支：</b>没有跑（主分支没有肉眼一致这一档）。<br><b>准备时试过的：</b>编码步骤改成一个线程之后，同样的 48 张图片编 8 次都相同；一次渲染的成片就是用另一次渲染的图片编出来的成片，逐字节相同。<!-- src: logs/blender-report.md §4.3, §4.5 --><br><b>第一次（24 帧）：</b>20:57:31 封存为<b>肉眼一致</b>：量在编码器读入的图片上，第 1 版上限。原版两次渲染的成片逐字节相同、图片相同，所以五个上限都是固定值，没有一个被放宽。第一个候选（渲染需要的 63 个文件）在抽帧和成片上都和原版逐字节相同。21:35 起第一层的三个作者同时在写。<!-- src: logs/blender-judge-report.md §4.1, §4.4; logs/cluster-report.md, Run table #5 -->这次运行开始在较早的提交上，带着三处后来改掉的问题（见表下）。<b>结果：没有交付。</b>21:43:41 它的作业因为内存用量被调度系统终止：作业申请的是 54,400 MB（53.1 GiB），那一步的内存用到了这个上限。原因从三个作者的工作目录里看到了：他们在两分钟之内各自开始了一次渲染；这个镜头渲染一次的峰值约 23.5 GiB，三次约要 70 GiB。这次运行不在旧提交上重开。它留在这一页上的是：封存为肉眼一致，第一个候选在抽帧和成片上都和原版相同，带计数的那次渲染。<!-- src: logs/cluster-report.md §6; DECISIONS.md D-lead-26; STATE.md 21:55, 21:56; logs/integration-review-1.md I-36 --><br><b>最终提交上重新开的一次（24 帧，同一个请求，作业按三个渲染同时跑来申请内存）：</b>节点回来之后 23:02:54 发出请求；它的作业有 32 个处理器、160 GiB 内存。正在计算节点上进行（开始于 23:02:54），结束后这一页会更新。负责 Blender 的会话只读地跟着它，并提前把原版另外渲染一次，留给交付之后在 nanolize 之外的判定用。<!-- src: STATE.md 23:07; DECISIONS.md D-lead-27, D-blender-22; logs/cluster-report.md §7.4 --><br><b>正式的一次（48 帧）：</b>20:54 起冻结（原版渲染四次）<!-- src: STATE.md 20:54 -->，21:54:51 封存为<b>肉眼一致</b>：量在编码器读入的图片上，第 1 版上限，48 张 1920×1080 的图片，记录了编码步骤，没有上限被放宽。封存它的提交早于“小命令的闪烁只量不约束”那个改动，所以它的契约对抽帧命令也约束闪烁（由最终提交封存的运行不会）。第一个候选正在渲染时，21:57:57 被机房的维护取消；没有一个作者被调用过。<b>结果：没有交付。</b>它不再继续：它的作业和第一次一样只够一次渲染，继续的话会碰到同样的内存问题。<!-- src: STATE.md 22:00, 22:05; DECISIONS.md D-blender-21, D-lead-27 --></td>
+          <td><b>主分支的试渲染（不调用模型）：</b>能开始作业，抽帧命令渲染两次相同；需要 63 个文件，176,421 token，12 个单元。<!-- src: logs/blender-report.md §4.4 --><br><b>第一次和正式的一次（各自的试渲染）：</b>63 个文件，176,486 token，12 个单元。和上面的 176,421 是同一批文件，由两个不同提交的 nanolize 各量一次。<!-- src: logs/blender-judge-report.md §4; STATE.md 20:54 --><br><b>第一次交付：</b>没有交付。<!-- src: DECISIONS.md D-lead-26 --><br><b>正式的一次：</b>没有交付。</td>
+          <td><b>准备时量的（不带记录）：</b>48 帧的成片渲染一次 1,287 秒（21.4 分钟），其中建场景 203 秒，渲染各帧 1,043 秒；24 帧的 798 秒（13.3 分钟）。<!-- src: logs/blender-report.md §4.5 -->带记录的 48 帧在试渲染里是 1,327 秒；抽帧命令连建场景 470 秒。<!-- src: logs/blender-report.md §4.4, §4.5 --><br><b>第一次：</b>找命令和试渲染用了 35 分 34 秒<!-- src: STATE.md 20:14 -->；冻结 44 分 2 秒（成片一次渲染 599 秒，抽帧 265 秒，各两次）；第一个候选的两次比较 461 秒和 850 秒；带计数的那次渲染 901 秒（同一条命令不带计数 644 秒），数出 7 个文件里的 10 个函数、15 个文件里的 30 段行在任何一帧里都没运行。<!-- src: logs/blender-judge-report.md §4.1, §4.4, §4.5 -->全程：19:36:52 开始，21:43:41 被终止，没有交付。<!-- src: logs/cluster-report.md §5; DECISIONS.md D-lead-26 --><br><b>正式的一次：</b>找命令和试渲染 42 分 13 秒。它的主机当时估计光是渲染就要约 3.6 小时，交付不早于世界协调时 01:00（估计，不是量出来的）。<!-- src: STATE.md 20:54; DECISIONS.md D-lead-24 -->全程：20:10:54 开始，21:57:57 被维护取消，没有交付。<!-- src: logs/cluster-report.md §5; DECISIONS.md D-blender-21 --></td>
+          <td><b>作业之前：</b>48 帧从两份干净的副本各渲染一遍：49 张渲染出的帧像素相同（49 张里 49 张），交给编码器的 48 张图片逐字节相同（48 张里 48 张）。<!-- src: logs/blender-report.md §4.5 --><br><b>交付之后</b>（由不参加作业的会话在 nanolize 之外重新渲染并判定）：两次都没有交付，没有可判定的东西。<!-- src: DECISIONS.md D-lead-26, D-lead-27 --></td>
+        </tr>
+        <tr>
+          <td class="id">浏览器页面的本地副本<small>用一个开源三维库画的页面，1080×1080；原作者的成片是 360 帧、12 秒<!-- src: logs/projects-browser.md §2 -->；每一帧的画面经管道传给编码器，磁盘上没有图片。端到端用的是 120 帧的成片。<!-- src: logs/projects-report.md §2; STATE.md 19:26 --></small></td>
+          <td><b>主分支：</b>没有跑。<br><b>分支上：</b>主机只声明了一条成片命令和一条抽帧命令。<!-- src: logs/cluster-report.md §5.1 --><b>已完成，成功。</b>要求肉眼一致，封存为逐帧相同，原因是 <code>no_trace</code>：渲染被记录了，但浏览器用了一种记录跟不到的内核接口，所以说不出编码器读了什么，退回逐帧相同。抽帧和成片两条命令上，第一个候选和交付的代码都和原版相同。<!-- src: logs/cluster-report.md §5.2 --></td>
+          <td><b>准备时看到的：</b>渲染读到的内容里 96.8% 是放在本地的那份三维库（2,006,568 字节），作者拿到它和拿到页面自己的代码一样。<!-- src: logs/projects-report.md §2, finding 4 --><br><b>分支上：</b>渲染需要 4 个文件；一个作者会话。交付改了 7 个文件，+115 −494 行：驱动渲染的脚本 7,143 → 1,830 字节，页面本身 58,560 → 54,972 字节，三维库没有动。作者能改的两个文件：28,772 → 26,347 token，是 91.6%。连同原样留下的三维库，渲染需要的全部代码是 592,234 → 589,809 token（99.59%；这两个数是按改正后的规则从这次运行的记录重算的，不是新跑出来的）。<!-- src: logs/size-fault/finding.md §1, §4 --><br><b>这次运行自己的结果里写的体积数字是错的</b>（“保留 4009%”），见表下。</td>
+          <td><b>准备时量的：</b>360 帧渲染一次 849.5 秒和 853.5 秒；120 帧 294.8 秒，带进程记录时 1,595.9 秒；抽帧命令 89.6 秒，带记录时 436.3 秒。带记录大约是不带的五倍。<!-- src: logs/projects-report.md §2 --><br><b>分支上：</b>从请求到完成 1 小时 49 分 18 秒，其中作业本身 71.5 分钟。找命令和试渲染约 37 分钟，冻结 38 分 37 秒（成片和抽帧各渲染两次），作者 926.5 秒。<!-- src: logs/cluster-report.md §5.2 (19:42:21, 20:19:39) --></td>
+          <td><b>作业之前：</b>360 帧的成片从两份干净的副本渲染，逐字节相同（39,221,948 字节）；120 帧的成片每次都是同一个文件（12,905,727 字节）。<!-- src: logs/projects-report.md §2 -->处理器数不同，成片就不同（见下面“测试项目是怎么准备的”）。<br><b>交付之后：</b>作业自己的比较里，交付的代码在抽帧和成片上都和原版相同。在 nanolize 之外重新渲染：成片命令：原版和交付各重新渲染一次，两个成片都和封存的参照相同（120 帧，每一帧的摘要都相同）；这是维护之前做完的。抽帧命令的外部复核被维护切断，节点回来之后重做（23:06:39）：两边各 30 帧，每一帧的摘要都相同，声音相同。这份交付的两个输出都在 nanolize 之外复核过了。<!-- src: STATE.md 22:00, 23:10; logs/cluster-report.md §5.2 --></td>
+        </tr>
+        <tr>
+          <td class="id">仓库自带的例子，由 Codex 主持<small><code>examples/product_video</code>；作者也是 Codex 的会话</small></td>
+          <td><b>主分支：</b>逐帧相同。1 条命令，加 2 个隐藏取值；三者都和原版相同。没有一个工具的参数格式被 Codex 拒绝。<!-- src: logs/cluster-report.md §4 --><br><b>最终分支：</b>在登录用的机器上，主机和作者都是 Codex。22:52:23 成功，逐帧相同。要求肉眼一致，封存逐帧相同，原因 <code>no_pictures</code>：成片不是从渲染写出的图片文件编出来的。主机自己只声明了 1 条命令，没有小命令，没有隐藏取值（主分支那次的主机声明了一个宽度的范围和 2 个隐藏取值）。两组作者（3 个、2 个），每组之后比较一次，都和原版相同。行级提示和找重复段落那一步（0 组）在 Codex 下都运行了；没有一个工具的参数格式被拒绝。结果的第一行：“Exact mode (visual acceptance was asked and is not used: the frames do not reach the encoder as picture files): every render of the delivered code is identical to the original's, frame by frame (1 command, film at 64x32). Code size is reported separately.”<!-- src: logs/cluster-report.md §7.2 --></td>
+          <td><b>主分支：</b>原版 1,788 token；渲染需要的 5 个文件 1,613 token；交付 1,092 token，是需要的 67.7%。文件从 9 个到 5 个。<!-- src: logs/cluster-report.md §4 --><br><b>最终分支：</b>原版 1,788 token；渲染需要 1,613；交付 1,031，是需要的 63.9%。五个单元都变小了。改了 9 个文件，+41 −87 行，留下 5 个文件。行级提示数了 60 行，其中 6 行没运行。<!-- src: logs/cluster-report.md §7.2 --></td>
+          <td><b>主分支：</b>从请求到完成 6 分 47 秒。<!-- src: logs/cluster-report.md §4 --><br><b>最终分支：</b>从请求到完成 5 分 55 秒（22:46:28 发出请求，22:48:33 封存，22:52:23 完成）。主分支那次在计算节点上，这次在登录用的机器上。<!-- src: logs/cluster-report.md §7.2 --></td>
+          <td><b>主分支：</b>原版和交付的代码渲染出的成片，文件的摘要相同；解码后的 48 帧各自相同；解码后的声音相同。<!-- src: logs/cluster-report.md §4 --><br><b>最终分支：</b>从干净的副本，用最终提交的比较代码：原版和交付的代码渲染出同一个成片文件，解码后的 48 帧各自相同，声音相同。<!-- src: logs/cluster-report.md §7.2 --></td>
+        </tr>
+        <tr>
+          <td class="id">C++ 小样，Claude 主持，Codex 当作者<small>启动时写 <code>agent=codex</code></small></td>
+          <td><b>主分支：</b>没有跑。<br><b>最终分支：</b>还没有开始：排在 C++ 小样由 Claude 主持的那一次之后，在同一台计算节点上；结束后这一页会更新。<!-- src: logs/cluster-report.md §7.4 --></td>
+          <td><b>最终分支：</b>还没有结果。</td>
+          <td><b>最终分支：</b>还没有结果。</td>
+          <td><b>最终分支：</b>还没有结果。</td>
+        </tr>
+        <tr>
+          <td class="id">一个小的图片项目，两个代理各主持一次<br><span class="pill good">两次都已交付</span><small>为这次工作做的测试项目：48 张 640×320 的帧先存成图片再编码，用来在最终提交上从头走一遍肉眼一致。在登录用的机器上跑，每次渲染 1 个处理器<!-- src: DECISIONS.md D-lead-24, D-lead-27; logs/cluster-report.md §7 --></small></td>
+          <td><b>最终提交，Claude 主持：</b>主机自己只声明了一条命令（没有任何说明描述过该怎么声明）。22:10:33 封存为<b>肉眼一致</b>：要求肉眼一致，量在编码器读入的图片上，第 1 版上限，没有上限被放宽。第一个候选相同。带计数的渲染数出：1 个文件里的 1 个函数、3 个文件里的 3 段行在任何一帧里都没运行，另外 2 个文件说不出什么。两组作者（先 3 个，再 2 个），每组之后比较一次，两次都和原版相同。22:14:15 成功。结果的第一行在第 4 节 C。<br><b>紧挨着要说的限制：</b>交付和原版每一张图片都相同。所以这次运行在最终提交上把肉眼一致这条路从头走到了尾（在图片上封存，比较，交付，外部判定），但没有用到任何上限；到现在还没有一次真实作业里，模型的改动以“在上限之内、但不相同”被接受。<!-- src: logs/cluster-report.md §7.1; STATE.md 22:12, 22:15 --><br><b>最终提交，Codex 主持：</b>主机和作者都是 Codex，主机是新开的会话。主机自己只声明了一条命令。22:57:21 封存为<b>肉眼一致</b>：要求肉眼一致，量在编码器读入的图片上，第 1 版上限，没有上限被放宽。两组作者（3 个、2 个），每组之后比较一次，两次都和原版相同。23:01:40 成功。结果的第一行：“Visual mode (bounds of version 1): every render of the delivered code is identical to the original's, frame by frame (1 command, film at 640x320); no bound was used. Code size is reported separately.”<br><b>同样的限制：</b>交付和原版每一张图片都相同，没有用到任何上限。所以在两个代理主持下，肉眼一致这条路都从头走到了尾，都没有用到上限。<br><b>这一次里发现的一件事：</b>主机为了照顾登录用的机器，在渲染命令前面加了一个绑定处理器的程序，写的是绝对路径；作业的“可移植的验证包”因此没有导出（导出的那一步不接受程序写成绝对路径的命令）。结果和交付都不依赖这个包，作业自己也这样写明；技能没有事先告诉主机这一点（第 6 节）。<!-- src: logs/cluster-report.md §7.3; STATE.md 23:02, 23:07 --></td>
+          <td><b>最终提交，Claude 主持：</b>原版 2,644 token，渲染需要 1,660，交付 772，是渲染需要的 46.5%；新增的文件 0 个；五个单元都变小了。改了 10 个文件，+31 −185 行，留下 5 个文件。这个项目没有第三方目录，所以这里的数字正常并不检验体积数字的那个修正。<!-- src: logs/cluster-report.md §7.1 --><br><b>最终提交，Codex 主持：</b>原版 2,644 token，渲染需要 1,660，交付 792，是渲染需要的 47.7%。改了 10 个文件，+49 −177 行。<!-- src: STATE.md 23:07; logs/cluster-report.md §7.3 --></td>
+          <td><b>最终提交，Claude 主持：</b>从发出请求到交付 8 分 54 秒，作业本身 4.6 分钟（22:09:42 到 22:14:15）；试渲染的两次渲染 8.8 秒和 8.9 秒；冻结 22:09:59 到 22:10:33。<!-- src: logs/cluster-report.md §7.1 --><br><b>最终提交，Codex 主持：</b>从发出请求到交付 6 分 42 秒（22:54:58 发出请求，22:57:21 封存，23:01:40 成功）。<!-- src: STATE.md 23:02 --></td>
+          <td><b>最终提交，Claude 主持：</b>在作业目录之外做了两份干净的副本，各渲染一次，用最终提交自己的量图片的代码判定，判了两次（对着在这台机器上渲染的原版，和对着项目的准备者在计算节点上渲染的原版）。图片在上限之内：48 张图片在五个量上都相同。交付的成片等于“用原版的编码命令把它自己的图片重新编一遍”的成片，也等于原版的成片（188,401 字节，摘要相同）。两次都是“接受”。<!-- src: logs/cluster-report.md §7.1 --><br><b>最终提交，Codex 主持：</b>在 nanolize 之外用最终提交自己的量图片的代码判了两次，两次都是“接受”：48 张图片在上限之内，成片就是它自己的图片重新编一遍的结果，和原版的成片是同一个文件（188,401 字节）。<!-- src: logs/cluster-report.md §7.3; STATE.md 23:07 --></td>
+        </tr>
+      </tbody>
+    </table></div>
+    <p class="sub">启动时怎么写：C++ 小样每次都只写 <code>product=video unattended=on</code>，命令由主机自己找；那部影片的一部分、Blender 片段、浏览器页面另外用 <code>render=</code> 给出项目文档里的成片命令，不写 <code>accept=</code> 和 <code>sizes=</code>，声明由主机按新的技能自己写；准备项目的会话自己量出来的那份声明只作参照，不给主机。没有一次运行设了“把报告发布到仓库”。<!-- src: DECISIONS.md D-lead-11; logs/cluster-report.md §5 --></p>
+    <p class="sub">模型的花费：主分支上 C++ 小样的对照，作者调用 5.29 美元（4 次调用，按运行器自己的记录）；主机会话没有账单，按以前的费率估计约 5.6 美元。<!-- src: logs/cluster-report.md §3, Cost -->中间提交上的 C++ 小样，作者调用 5.48 美元；主机会话没有算。<!-- src: logs/cluster-report.md §4a -->主分支上 Codex 主持的那次没有读。浏览器页面：作者调用 3.91 美元（2 次调用；记录另注明启动之前 0.03 美元，主分支那一次的记录里这一笔是算在总数里的）；主机会话没有算。最终提交上的图片项目：作者调用 3.06 美元（6 次调用，同样注明启动之前 0.03 美元）。影片忠实的一份：作者调用 55.08 美元（11 次调用，都在切断之前；继续之后没有再调用作者；这次运行自己的记录里是 9 个作者会话，统计里多出的两次调用是什么没有读到）。影片宽的一份（被切断，没有交付）：24.62 美元（21 次调用）。这两个数是负责集群的会话的统计；运行自己的记录里只有 token 和秒数，没有价钱。<!-- src: logs/cluster-report.md §3 Cost, §4a, §5.2 Cost, §6, §7.1; logs/dedup-report.md, "The real job's delivery" -->Codex 主持的运行没有美元数字：最终提交上的两次，只读到主机自己那一条对话的数，约 0.88 美元和约 0.82 美元，作者的会话不在里面。<!-- src: logs/cluster-report.md §7.2, §7.3 -->两次已结束的 Blender 运行和还在进行的几次，记录里没有美元数字。这里不给总数：各次统计的算法不一样（启动之前的那一笔有的算在内、有的另列；主机会话有的估了、有的没算），加不出一个干净的数。</p>
+  </div>
+
+  <div class="panel">
+    <h3>浏览器页面那次运行：结果里的体积数字是错的</h3>
+    <!-- src for the whole panel: logs/size-fault/finding.md (written 21:47 UTC); DECISIONS.md D-lead-25 -->
+    <p><b>结论。</b>这次运行交付的代码是对的（两条命令的成片都和原版相同），错的只是结果里报的体积。它是主分支原有的缺陷，不是这个分支带来的；修正（<code>0a757eea</code>，带测试）在最终提交里。</p>
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>数字</th><th>这次运行的结果里记的</th><th>按改正后的规则，从同一份记录重算</th></tr></thead>
+      <tbody>
+        <tr><td class="id">原版的全部代码</td><td class="num">34,930 token</td><td class="num">598,614 token</td></tr>
+        <tr><td class="id">渲染需要的代码</td><td class="num">28,772 token</td><td class="num">592,234 token</td></tr>
+        <tr><td class="id">交付的代码</td><td class="num">1,153,493 token</td><td class="num">589,809 token</td></tr>
+        <tr><td class="id">“新增的文件”</td><td class="num">3 个，563,684 token</td><td class="num">0 个</td></tr>
+        <tr><td class="id">保留的比例</td><td class="num">4009%</td><td class="num">99.59%</td></tr>
+        <tr><td class="id">那个单元</td><td>28,772 → 589,809，记为“变大了”</td><td>592,234 → 589,809，记为“变小了”</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">右边一列是负责查这件事的会话用脚本从这次运行留下的记录重算出来的：把三个放在本地的库文件按它们自己的 token 数加到原版一侧，再调用同样的计算函数。它不是从一次新的运行读到的。后来用改好的函数对同一份记录再算，结果相同。带着这个修正的真实作业跑过一次（最终提交上的图片项目），但那个项目没有第三方目录：渲染需要这种文件的真实作业，还没有带着修正跑过。同一个脚本用现在的代码、用主分支的代码重算，得到的都正好是左边那一列。</p>
+    <ul class="plain">
+      <li><b>为什么会这样。</b>量体积时，两边的文件名单来源不同。原版一侧只数规划阶段的快照列出的文件，而快照从不列出放第三方代码的目录（<code>vendor/</code>、<code>node_modules/</code>、<code>build/</code> 这一类）下面的文件。交付一侧数的是版本管理里的每一个文件。渲染需要哪些文件、怎么分单元，也是按版本管理里的文件定的。于是那份放在本地的三维库：在原版一侧算 0；在交付一侧算了两次，一次作为它所在单元里“改过的文件”，一次作为“新增的文件”。它其实和原版逐字节相同。</li>
+      <li><b>是主分支的缺陷。</b>有关的几个函数在主分支 <code>903de3b5</code> 和这个分支上逐字节相同；没有一个测试覆盖“渲染需要的文件里有这种目录下的文件”时的体积。这次工作的八个真实运行里，只有浏览器页面有这样的文件；已完成的另外三个的数字是正常的，“新增的文件”都是 0。Blender 正式的一次 21:54:51 封存，渲染需要的是和第一次同样的 63 个文件，里面也没有这种目录下的文件（核对这一页的会话比过两份契约）。<!-- src: final-page/check-B.md item 5; logs/size-fault/finding.md §3 --></li>
+      <li><b>怎么处理。</b>在这个分支里改一个函数：原版一侧也按版本管理列文件，再加上快照里的名字。加一个在主分支和现在的分支上都会失败的测试。这次运行不重跑：这一页给出它记下的数、说明为什么错、给出重算的数。修正是一个提交 <code>0a757eea</code>（一个函数和它的测试；把规则各拿掉一次，10 次里 10 次有测试失败）。和最初的提议不同的一点：原版的文件用列候选时的同一个调用来列（在项目自己的目录里），所以项目只是仓库里一个子目录时也改到了。用改好的函数本身对这次运行的记录再算一遍，得到的就是上表右边的数，那个单元读作“变小了”。21:55 的记录写的是：最终提交 = <code>f580e3b3</code> 加这一个提交。<!-- src: DECISIONS.md D-contract-15; STATE.md 21:55 -->22:00:26 推送的最终提交 <code>617ed920</code> 就是这样：<code>f580e3b3</code> 加上对这个提交的合并。合并时手头的证据：它的新测试和原有的列文件测试在登录用的机器上通过，10 个变异全被抓到，对这次运行的记录的重算；它在计算节点上跑产物测试模块的那一轮被 21:58 的维护切断，没有跑完。<!-- src: STATE.md 22:00; DECISIONS.md D-lead-27 -->之后这个部分在最终提交上、在登录用的机器上跑了三个测试模块：43、22、11 个通过，跳过 0 个；其中一个模块走过交付时量体积的那条路。最终提交上跑完的图片项目，体积数字是正常的（渲染需要的代码的 46.5%）；不过那个项目没有第三方目录，它本身不检验这个修正。<!-- src: STATE.md 22:12; logs/cluster-report.md §7.1 --></li>
+      <li><b>哪个数才老实。</b>改正之后是 99.59%：渲染需要的代码里约 95% 是作者不许改的库。作者能改的两个文件是 28,772 → 26,347 token（91.6%）。结果里要不要也写这第二个数，是产品上的问题，不在这次修正里。</li>
+      <li><b>修正之后仍然留着的。</b>原版是一个不受版本管理的普通目录时，这种目录下没有任何记录提到的文件（比如许可证）如果交付里有，仍会被算成新增；真实作业里原版的副本都受版本管理，这种情况只在测试里有。没有任何地方拦住超过 100% 的百分比。从这次修正起，结果里“整个原版”的 token 数也包括这种目录下受版本管理的文件；既不需要、也没有交付的这种文件算作“没带上”。<!-- src: DECISIONS.md D-contract-15 --></li>
+      <li><b>同一处还看到、这次不改的两件事。</b>一，那个单元有 592,234 token，上限是 72,000，却没有被拆开：拆分用的是规划阶段的量法，那里库文件算 0。二，自动生成的清单里说这种文件“不在这一版里”，而冻结把它们放进了渲染需要的文件、单元和交付：两句话互相矛盾。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>四次长时间的运行是分阶段开始的</h3>
+    <p>要跑几个小时的运行没有等到所有部分合并：分支上一有了它那条路径用到的部分、产物测试在计算节点上通过，就开始。<b>计划是：</b>分支定稿之后，每一份交付都在 nanolize 之外重新渲染（原版和交付各一次），再由最终提交自己的命令判一次。<b>实际做到的：</b>四次里只有浏览器页面有交付。它的成片命令在维护之前复核过（原版和交付各重新渲染一次，都和封存的参照相同）；那时最终提交还不存在，所以用的不是最终提交的命令。它的抽帧命令在节点回来之后也复核了（相同）。最终提交没有对这份交付再判一次。另外三次没有交付，没有可判定的东西（影片宽的一份继续之后还在进行）。这个办法能说明的本来也只是“最终分支的判定接受当时那个提交交付的东西”，不是“最终分支从头再跑会交付同样的东西”；从头跑的证据来自最终提交上的短运行（上面大表）。<!-- src: DECISIONS.md D-lead-13; logs/cluster-report.md §5.2, §6 --></p>
+    <div class="scroll"><table class="fixed c4">
+      <thead><tr><th>运行</th><th>开始时分支上的提交，开始的时间（世界协调时）</th><th>这个提交还没有什么</th><th>最终提交对同一份交付的判定</th></tr></thead>
+      <tbody>
+        <tr><td class="id">Blender 第一次，24 帧</td><td><code>78c5233d</code>，19:36:52<!-- src: logs/cluster-report.md §5 --></td><td>没有跨单元共用段落；没有对肉眼一致的第一次评审的修正（成片的“再跑一遍”还在候选的目录里跑，“差得远的像素”还按通道数）；作业的次序还不认识“在上限之内”，所以在上限之内通过的话会在交付之前停下；作者读到的关于“没运行的代码”的几句还是旧的。<!-- src: STATE.md 20:05; DECISIONS.md D-lead-14; logs/integration-review-1.md I-1, I-2 --></td><td>没有交付：21:43:41 因为内存被终止（上面的表）。同一个请求已经在最终提交上重新开了一次（23:02:54，正在进行）。<!-- src: DECISIONS.md D-lead-26; STATE.md 23:07 --></td></tr>
+        <tr><td class="id">浏览器页面，120 帧</td><td><code>78c5233d</code>，19:42:21<!-- src: logs/cluster-report.md §5 --></td><td>同上。这次运行封存为逐帧相同，碰不到上面几处。<!-- src: logs/cluster-report.md §5.2 --></td><td>最终提交没有对这份交付再判定。它的两个输出都在 nanolize 之外复核过，都相同：成片在维护之前，抽帧在节点回来之后（23:06:39）。<!-- src: logs/cluster-report.md §5.2; STATE.md 23:10 --></td></tr>
+        <tr><td class="id">影片宽的一份</td><td><code>b33b41b9</code>，19:58:12<!-- src: logs/cluster-report.md §5 --></td><td>有跨单元共用段落。没有次序的那处修正和肉眼一致的评审修正；这个项目的画面经管道传给编码器，按逐帧相同做，碰不到。<!-- src: STATE.md 20:05 --></td><td>还没有交付：这次运行被维护切断，23:05:54 在计算节点上继续，正在进行；交付之后再判定，这一页会更新。<!-- src: STATE.md 23:10 --></td></tr>
+        <tr><td class="id">Blender 正式的一次，48 帧</td><td><code>c6342cf0</code>，20:10:54<!-- src: logs/cluster-report.md §5 --></td><td>有上面的全部修正。没有“每次比较各留一份图片”（它自己的报告里可能没有画面，页面用的画面由 nanolize 之外的判定另外生成）；作者读到的关于“没运行的代码”的几句还是旧的。<!-- src: DECISIONS.md D-lead-19; STATE.md 20:10, 20:12 --></td><td>没有交付：21:57:57 被维护取消，不再继续（本节开头）。<!-- src: DECISIONS.md D-lead-27 --></td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li><b>为什么 Blender 跑两次。</b>第一次是第一个真实的肉眼一致作业，早一个小时暴露冻结、比较和作者反馈里的问题；它的作者是老实的，评审找到的那两个漏洞不会决定它的结果。带修正的提交出来之后，正式的一次在另一个节点任务里开始。两次都报告，各写明提交。<!-- src: DECISIONS.md D-lead-14 --></li>
+      <li><b>这些运行开始之后，合并后的评审又找到两处会碰到它们的问题（第 9 节），没有因此停下它们。</b>一，两次 Blender 运行的声明都是成片命令在前、抽帧的小命令在后；这种次序下，作者拿到的“可以重放的步骤”是错的（别的程序的步骤，或者没有）。比较照常决定结果，受影响的是作者自查的手段。二，声明了小命令的作业，在一种情况下会停在交付之前，继续也再停：那样的话换到最终提交的运行环境上继续。<b>哪一次带着哪一处：</b>Blender 第一次三处都带着（上表的“停在交付之前”、这里的两处），它所在的提交数“差得远的像素”用的还是旧办法，但它没有留下任何这样的读数（第 10 节）。它封存之后实际给作者的重放步骤已经读过：12 个单元里 8 个有，共 26 个编号，其中 9 个碰巧是对的，3 个给的是抽帧命令的那一行，6 个是不相干的命令，8 个什么都没有。Blender 正式的一次没有“停在交付之前”那一处，有这里的两处。浏览器页面和那部影片宽的一份封存为逐帧相同，不受“停在交付之前”影响。<!-- src: logs/blender-judge-report.md §4, §4.2; STATE.md 20:59 -->结果里真的碰到了没有：Blender 第一次在走到交付之前就被终止了，三处都没有在一次真实的交付里碰到。<!-- src: DECISIONS.md D-lead-26 -->Blender 正式的一次在任何作者被调用之前就被取消了，同样没有碰到。<!-- src: DECISIONS.md D-blender-21 --><!-- src: DECISIONS.md D-lead-21; logs/integration-review-1.md I-4, I-6 --></li>
+      <li><b>最终提交，以及从上面各个提交到它之间改了什么：</b>最终提交是 <code>617ed920</code>（22:00:26 推送）= <code>f580e3b3</code>（六个部分最后的交付）加体积数字的修正。从各个开始提交到它之间合并了什么，见第 2 节开头的表。<!-- src: STATE.md 21:55, 22:00 --></li>
+      <li><b>有没有哪一次在交付之前停下、换到带修正的运行环境上继续：</b>没有。影片忠实的一份被维护切断后继续，用的是它自己的提交和运行环境，没有换；影片宽的一份继续时也用它自己的提交和运行环境。<!-- src: logs/cluster-report.md §4a, §7.4; STATE.md 23:02, 23:07 --></li>
+    </ul>
+  </div>
+
+  <div class="two">
+    <div class="panel">
+      <h3>验证了什么</h3>
+      <ul class="plain">
+        <li><b>主分支的产物模式能在这套集群的计算节点上跑。</b>22 个产物测试模块：668 个通过，另有 502 个子测试通过，0 个失败，0 个跳过<!-- src: logs/cluster-report.md §2 -->；另外 5 个核心模块 269 个通过<!-- src: logs/cluster-report.md §1 -->。不调用模型的真实入口在仓库自带的例子上一直走到第一次作者调用之前：试渲染 7 秒就绪<!-- src: logs/cluster-report.md §2 -->，冻结、第一个候选、两次比较、覆盖率、合并相同文件都通过。</li>
+        <li><b>主分支上的对照运行成功，交付在 nanolize 之外复核过</b>（上表第一行）。</li>
+        <li><b>Codex 主持在主分支上走得通</b>（上表第五行）。</li>
+        <li><b>新的默认声明主机写得出来。</b>不写 <code>accept=</code> 和 <code>sizes=</code> 的四个主机（两次 Blender，浏览器页面，影片宽的一份）都只声明了一条成片命令和一条抽帧命令，没有一个被纠正。<!-- src: logs/cluster-report.md §5.1 -->其中 Blender 的两个主机读过测试项目自带的一份说明，里面用文字写了项目的准备者会怎么声明，所以它们不算独立的证据；浏览器页面的主机读过环境的说明，处理器数和时间是请求里给的，只有“一条成片加一条抽帧”这个选择是它自己的，算一半；影片宽的那一份的主机只读了自己的运行目录，算。最终提交上图片项目的主机自己只声明了一条命令，没有任何说明描述过该怎么声明（上面大表）。<!-- src: DECISIONS.md D-lead-20 --></li>
+        <li><b>行级提示做得出来、送得到作者手里，带着它的作业能交付</b>（C++ 小样，中间提交；第 2 节 C）。</li>
+        <li><b>去重那一层由模型跑通过一次，作业交付了</b>：一组，留下；抽帧的小命令在四个阶段都和原版逐字节相同，成片命令在第一个候选和交付的候选上都相同。带着这一组改动的成片的结论是 22:28 在登录用的机器上做出的（作业被维护切断之后继续）。这次运行在这一层交付之前的提交上，按逐帧相同验收（第 2 节 D）。</li>
+        <li><b>“重新编一遍”这条规则成立</b>：在测试样本上，以及 Blender 片段 48 帧的成片命令上（第 2 节 B）。</li>
+        <li><b>第 1 版上限过了机器核对</b>（第 2 节 B）。</li>
+        <li><b>测试项目本身可重复</b>：那部影片的两份、Blender 的 48 帧、浏览器页面的成片，从干净的副本渲染出的结果逐字节相同（上表）。</li>
+        <li><b>一个真实的项目被封存为肉眼一致</b>（Blender 第一次）：原版两次渲染相同，五个上限都是固定值；只用渲染读到的 63 个文件，抽帧和成片都和原版逐字节相同。<!-- src: logs/blender-judge-report.md §4.1, §4.4 --></li>
+        <li><b>要求肉眼一致而做不到时，作业退回逐帧相同并写明原因</b>，三种原因都在真实运行里见过：成片不是从图片文件编出来的（仓库自带的例子，最终提交）；写出成片的那一步不能单独重新运行（影片宽的一份，C++ 小样在最终提交上）；记录跟不到（浏览器页面）。中间提交上 C++ 小样写的原因不算：那个提交给所有这样的作业同一个固定的原因。<!-- src: logs/cluster-report.md, Run table #3, #6, #7, #10, §4a --></li>
+        <li><b>浏览器页面的运行从头到尾完成</b>，交付的代码和原版逐帧相同（上表）。</li>
+        <li><b>肉眼一致这条路在最终提交上从头到尾走通过两次</b>，两个代理各主持一次：小的图片项目，在图片上封存，比较，交付，在 nanolize 之外判定（上面大表最后一行）。两次的交付都和原版相同，所以没有用到任何上限。</li>
+        <li><b>Codex 主持在最终提交上走得通，两种验收方式各一次</b>：仓库自带的例子（逐帧相同）和小图片项目（肉眼一致）。在例子那一次里，行级提示和找重复段落那一步都运行了，没有一个工具的参数格式被拒绝。<!-- src: logs/cluster-report.md §7.2, §7.3 --></li>
+        <li><b>八次交付都在 nanolize 之外复核过</b>：按逐帧相同封存的六次都相同，肉眼一致的两次由最终提交的量图片的代码判为接受（图片也都相同）；见“真实运行一览”最后一栏。</li>
+        <li><b>被切断的作业能用它自己的“继续”接着做</b>：影片忠实的一份在登录用的机器上继续并交付；影片宽的一份在计算节点上继续被接受，还在进行。<!-- src: logs/cluster-report.md §4a, §7.4 --></li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>没验证什么</h3>
+      <ul class="plain">
+        <li><b>那部影片的整片。</b>没有跑，原因见第 5 节。</li>
+        <li><b>最终提交从头跑长的项目。</b>长的运行各自开始在更早的提交上。原定由最终提交对它们的交付各判一次：到现在只有浏览器页面有交付，这一次判定没有做；它的两个输出都在 nanolize 之外复核过（上面）。</li>
+        <li><b>去重那一层在最终提交上、和在肉眼一致的作业里。</b>唯一交付过的带着一组改动的作业，用的是这一层交付之前的提交，按逐帧相同验收。“这一层之后马上在交付的尺寸上比较”那处修正（第 9 节）没有在真实运行里见过。有好几组的项目（影片宽的一份，25 组）还没有任何一组的结论。一个作业、一组，说明不了这一层通常能省多少。</li>
+        <li><b>在上限之内、但不相同的交付。</b>没有一次真实作业里，模型的改动是以“在上限之内”被接受的：交付过的两次肉眼一致作业（同一个小图片项目，两个代理各主持一次），交付都和原版相同。</li>
+        <li><b>nanolize 自己走调度器的那条路</b>（每次渲染提交一个批处理作业）在这套集群上没有跑过。所有运行都让渲染在主机所在的那台计算节点上做。<!-- src: logs/cluster-report.md, "Not verified" --></li>
+        <li><b>别的编码器，别的处理器。</b>“重新编一遍”只在 x264 上试过；这套集群只有一种处理器，方案里“换一种处理器渲染”的核对做不了。<!-- src: logs/visual/B-report.md, "Not done, not verified"; plan page §8 --></li>
+        <li><b>人眼。</b>上限是在两个项目的图片上量出来核对的，没有人看着成片校准过。<!-- src: logs/visual-report.md §8 --></li>
+        <li><b>原版自己的图片就不稳定的项目</b>（上限被放宽的情况）只有单元测试，没有真实项目：Blender 片段两次渲染的图片完全相同。</li>
+        <li><b>多于一组的去重，肉眼一致作业里的去重</b>：到这一页发布时还没有一次有结论；影片宽的一份的 25 组正在重新跑（第 2 节 D）。</li>
+        <li><b>真实项目上的肉眼一致作业，从头到交付</b>：没有一次做到。两次 Blender 运行都在作者交回结果之前结束（第一次内存不够，正式的一次被维护取消）；最终提交上新开的一次正在进行。它们显示了的只有：在真实的 1920×1080 画面上封存为肉眼一致，第一个候选在两个尺寸上都相同（第一次），带计数的渲染。<!-- src: DECISIONS.md D-lead-26, D-lead-27 --></li>
+        <li><b>在真实的 1920×1080 画面上做 nanolize 之外的判定。</b>没有做过：还没有一份 Blender 的交付可以判。</li>
+        <li><b>来自真实作业的、带画面的报告。</b>没有：带画面的报告只在测试里生成过。</li>
+        <li><b>报告的真实发布。</b>没有一次运行设了“把报告发布到仓库”（上面）。</li>
+        <li><b>合并后评审里关于小命令上闪烁的那一处（第 5 节，评审的 I-4）在真实图片上。</b>修正之后还没有一次带小命令的肉眼一致作业走到交付。</li>
+        <li><b>体积数字的修正在一个真有“被跳过的目录”的项目上。</b>修正是用浏览器页面那次运行的记录重算核对的，没有在一次新的真实运行里见过。<!-- src: logs/cluster-report.md, "Not verified" --></li>
+        <li><b>Codex 的花费。</b>没有美元数字（上面）。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h3>测试项目是怎么准备的</h3>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th>项目</th><th>准备</th></tr></thead>
+      <tbody>
+        <tr><td class="id">那部影片的一部分</td><td>整部影片有 20 个镜头、2,946 帧，由 17 个程序目录做出来。<!-- src: logs/projects-report.md §1 -->在这套集群上：6 个程序原样就能用 g++ 构建；4 个程序要先放上三个替身头文件，代替苹果的文字框架，招牌和铭牌因此是空白的；其余 7 个构建不了或者要用苹果电脑的显卡。<!-- src: logs/projects-report.md §1, the first table -->所以做了两份（第 5 节）。两份都另加了一个小脚本，提供三条命令：构建、整片、抽帧（每个镜头均匀抽 6 帧）。<!-- src: logs/projects-report.md §1 --></td></tr>
+        <tr><td class="id">Blender 镜头</td><td>原项目的源码不动，另加一个目录放六个小脚本：建场景、渲染、调色、编码、整片、抽帧。编码是单独的一步，只读调色后的图片、写出成片。Blender 换成了一个带降噪器的现成版本（第 5 节）。在 nanolize 那种沙箱里（整台机器只读、没有网络、自己的临时目录）能启动、能渲染。<!-- src: logs/blender-report.md §1, §3 -->编码步骤给 x264 一个线程：影片自己的设置（四个帧线程加码率上限）对同样的图片编不出同一个成片（第 2 节 B）。<!-- src: logs/blender-report.md §4.3 -->这几个脚本有四处已知的限制，例如跨过镜头切换点的帧范围会渲染错而不报错；端到端用的三份声明都落在一个镜头之内，碰不到。<!-- src: logs/blender-report.md §6 --></td></tr>
+        <tr><td class="id">浏览器页面的本地副本</td><td>原作者的页面和渲染脚本不动。另加一个在 Linux 上用无头浏览器渲染的脚本，编码器的参数和原作者的一字不差；页面要联网取的三维库放了一份在本地，两个文件和公开发布的逐字节相同。<!-- src: logs/projects-report.md §2 -->三件真实运行要知道的事：带进程记录的渲染大约慢五倍，时间上限要按这个留；成片跟着处理器数变（原作者的参数没有写线程数，编码器按看到的处理器数取，8 个和 16 个处理器编出的文件不同，交给编码器的画面是相同的），所以每次渲染都给同样的 16 个处理器；它只能在计算节点上跑。<!-- src: logs/projects-report.md §2, findings 1 to 3 --></td></tr>
+        <tr><td class="id">在计算节点上跑</td><td>计算节点自己没有沙箱程序、解码工具和 Clang。备了一份自成一体的工具链（约 1.9 GiB<!-- src: DECISIONS.md D-cluster-5 -->）。没有它，试渲染会立刻以“缺沙箱”结束，产物样本的测试会跳过而不是失败，所以这次只把“跳过 0 个”的测试结果算数。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="after">
+  <h2>4. 修改后的情况</h2>
+  <p>这一节写一个用户现在输入什么、看到什么。</p>
+
+  <div class="panel">
+    <h3>A. 启动时怎么写</h3>
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>写在 <code>$nanolize &lt;目录&gt; product=video</code> 后面</th><th>成片按什么验收</th><th>验证什么</th></tr></thead>
+      <tbody>
+        <tr><td>什么都不写</td><td><b>肉眼一致</b>（默认）</td><td><b>一条成片命令，一个尺寸</b>（默认）</td></tr>
+        <tr><td><code>accept=exact</code></td><td>逐帧相同</td><td>一条成片命令，一个尺寸</td></tr>
+        <tr><td><code>sizes=all</code></td><td>肉眼一致</td><td>每条声明的命令，加上隐藏取值</td></tr>
+        <tr><td><code>accept=exact sizes=all</code></td><td>逐帧相同</td><td>每条声明的命令，加上隐藏取值。这是修改之前的行为</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li><b>“肉眼一致”是请求，不是保证。</b>帧不先存成图片文件的项目仍然按逐帧相同做；这一版里，声明了取值范围的作业（<code>sizes=all</code> 时常见）也按逐帧相同做。作业不会按比请求更松的标准做。这一档的已知限制见第 10 节。</li>
+      <li><b>一个尺寸是哪个尺寸。</b>写了 <code>render=</code> 就是那条命令本身。没写时：渲染命令能指定宽和高，就按 1920×1080；只能指定宽度或者画幅固定，就用项目自己的成片尺寸。</li>
+      <li><b>中间检查。</b><code>sizes=one</code> 时，小命令只能是“同一尺寸、均匀抽一部分帧”，而且要项目的文档里有这种渲染办法；缩小的尺寸不行。没有这种办法时，每次比较都渲染整片。</li>
+      <li><b>声明长什么样。</b>默认的运行写出的声明只有一条命令，没有 <code>accept</code>，没有取值范围：</li>
+    </ul>
+<pre class="code">"product": {
+  "kind": "video",
+  "build": [{"argv": ["make", "-j", "8"], "timeout": 900}],
+  "env": {"PATH": "/opt/toolchain/bin:/usr/bin:/bin"},
+  "commands": [
+    {"id": "film", "tier": "full", "argv": ["./render.sh", "1920", "1080"],
+     "outputs": ["out/film.mp4"], "cpus": 8, "timeout": 1800}]
+}</pre>
+    <p class="sub">例子来自 <code>docs/product-mode.md</code>。</p>
+  </div>
+
+  <div class="panel">
+    <h3>B. 一次默认的作业现在怎么走</h3>
+    <div class="ladder">
+      <div class="rung"><div><b>试渲染、冻结</b><span class="when">范围变小</span></div><div>只渲染声明的那一条成片命令。冻结时把“要求的是什么、实际按什么做、为什么”封进契约；帧先存成图片的项目，同时把编码器读入的图片打包留作参考。</div></div>
+      <div class="rung"><div><b>第一个候选</b><span class="when">范围变小</span></div><div>渲染需要的文件原样作为第一个候选，比较一次。</div></div>
+      <div class="rung new"><div><b>行级覆盖</b><span class="when">改了 · 第 2 节 C</span></div><div>原版带计数在成片命令上渲染一次，得到从不运行的行。</div></div>
+      <div class="rung"><div><b>合并相同文件</b><span class="when">原有</span></div><div>逐字节相同的文件只留一份。</div></div>
+      <div class="rung new"><div><b>跨单元共用段落</b><span class="when">新增 · 第 2 节 D</span></div><div>找重复、每组一个作者、比较、结算。没有够多重复的项目跳过。</div></div>
+      <div class="rung new"><div><b>各单元精简</b><span class="when">规则跟着验收方式走 · 第 2 节 E</span></div><div>逐层并行。作者手里有行级的提示。肉眼一致的作业里，作者按放宽的规则做，一层合起来超限时按“省得多、用得少”取舍；逐帧相同的作业和以前一样。</div></div>
+      <div class="rung"><div><b>交付前的比较、交付</b><span class="when">范围变小</span></div><div>在声明的命令上整片渲染，和封存的原版比。结果第一行写明哪一档。肉眼一致的作业，报告里有最差的几帧（第 2 节 F）。</div></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h3>C. 结果的第一行</h3>
+    <p>结果是英文的。第一行总是先说按哪一档做的。下面三种句式来自 <code>src/nanolize/product_result.py</code>，尖括号里是会变的部分。</p>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th>情况</th><th>第一行</th></tr></thead>
+      <tbody>
+        <tr><td class="id">肉眼一致，有命令是在上限之内通过的</td><td><code>Visual mode (bounds of version 1): every render of the delivered code is identical to the original's or looks the same, the pictures its encoder reads within the bounds (1 command, &lt;命令名&gt; at &lt;宽x高&gt;, 1 within the bounds): the largest share of a bound that was used is &lt;百分数&gt;% (&lt;哪个量&gt;: &lt;读数&gt;, at most &lt;上限&gt; allowed). Code size is reported separately.</code><small>声明了不止一条命令时，括号后面接着写读数最高的是哪条命令：<code>, read in the command &lt;命令名&gt;</code>，是抽帧的小命令时写 <code>read in the quick command &lt;命令名&gt;</code>。这个上限是放宽过的时候再接一句：<code>; that bound is wider than the version's own, 1.5 times what the original's own renders differ by</code>。</small></td></tr>
+        <tr><td class="id">肉眼一致，每次渲染都和原版相同</td><td><code>Visual mode (bounds of version 1): every render of the delivered code is identical to the original's, frame by frame (1 command, &lt;命令名&gt; at &lt;宽x高&gt;); no bound was used. Code size is reported separately.</code></td></tr>
+        <tr><td class="id">要求的是肉眼一致，实际按逐帧相同</td><td><code>Exact mode (visual acceptance was asked and is not used: the frames do not reach the encoder as picture files): every render of the delivered code is identical to the original's, frame by frame (1 command, &lt;命令名&gt; at &lt;宽x高&gt;). Code size is reported separately.</code></td></tr>
+        <tr><td class="id">写了 <code>accept=exact sizes=all</code></td><td><code>Exact mode: every render of the delivered code is identical to the original's, frame by frame (&lt;N&gt; commands and &lt;M&gt; hidden values no author saw). Code size is reported separately.</code><small>声明了几条命令和取值范围时，这就是修改之前的句子。</small></td></tr>
+      </tbody>
+    </table></div>
+    <p><b>上面的句子是只声明一条命令时的样子。</b>括号里先写命令的条数；只有一条时才接着写命令名和画面尺寸。声明了抽帧命令的作业，括号里就是 <code>(2 commands)</code>（肉眼一致、有命令在上限之内通过时是 <code>(2 commands, N within the bounds)</code>），不写命令名和尺寸。这次四个不写选项的长运行，主机都声明了一条成片命令加一条抽帧命令，所以它们的第一行都不写尺寸。<!-- src: src/nanolize/product_result.py, _verified and _visual_words, read at 617ed920 --></p>
+    <p>这次真实运行里的三个例子（逐字）：</p>
+    <ul class="plain">
+      <li>最终提交上的图片项目（肉眼一致，只声明了一条命令）：<code>Visual mode (bounds of version 1): every render of the delivered code is identical to the original's, frame by frame (1 command, film-640 at 640x320); no bound was used. Code size is reported separately.</code><!-- src: logs/cluster-report.md §7.1 --></li>
+      <li>浏览器页面（要求肉眼一致，按逐帧相同做，声明了两条命令；它开始在较早的提交上，括号里原因那半句是当时的措辞，最终提交的措辞见下面 D）：<code>Exact mode (visual acceptance was asked and is not used: the renders were not traced, so what the encoder reads is not known): every render of the delivered code is identical to the original's, frame by frame (2 commands). Code size is reported separately.</code><!-- src: the run's own record of its result, read 22:23 UTC --></li>
+      <li>影片忠实的一份（中间提交，那里还没有选项这一部分，所以没有“要求了肉眼一致”那半句；声明了两条命令）：<code>Exact mode: every render of the delivered code is identical to the original's, frame by frame (2 commands). Code size is reported separately.</code><!-- src: STATE.md 22:29; logs/dedup-report.md, "The real job's delivery" --></li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>D. 要求了肉眼一致、实际按逐帧相同时，写的是哪个原因</h3>
+    <div class="scroll"><table class="fixed c3t">
+      <thead><tr><th>契约里的代码</th><th>意思</th></tr></thead>
+      <tbody>
+        <tr><td><code>no_pictures</code></td><td>帧不是以图片文件交给编码器的（经管道传过去，或者直接写出成片）</td></tr>
+        <tr><td><code>no_encoder_command</code></td><td>渲染的记录里没有哪一步是“从这些图片做出成片”的</td></tr>
+        <tr><td><code>encoder_not_repeatable</code></td><td>同样的图片，编码器两次编出来的成片不一样</td></tr>
+        <tr><td><code>no_trace</code></td><td>渲染没有被记录下来，或者做了记录跟不到的事，所以不知道编码器读了什么</td></tr>
+        <tr><td><code>pictures_unreadable</code></td><td>编码器读的图片没法打包和量，或者原版几次渲染的图片数量、大小、格式不一样</td></tr>
+        <tr><td><code>sound_not_repeatable</code></td><td>原版自己几次渲染之间，不只是画面的帧不一样</td></tr>
+        <tr><td><code>hidden_values</code></td><td>声明了取值范围；隐藏取值这一版不按图片比</td></tr>
+        <tr><td><code>not_measured</code></td><td>在渲染原版的地方，没能查出这个成片能不能按图片守住（例如时间用完了）</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">这张表就是 <code>src/nanolize/product_contract.py</code> 里的 <code>WHYS</code>；结果第一行括号里用的是它的英文原句。</p>
+  </div>
+
+  <div class="panel">
+    <h3>E. “没有保证的事”里新增的三句</h3>
+    <ul class="plain">
+      <li><b>别的尺寸。</b>声明里没有取值范围的作业（默认就是这样）会写：成片是在某个尺寸上渲染的，没有在别的尺寸、长度或参数上渲染；交付的代码没有在别处验证过，可能不支持。作者也被明确告知只有声明的命令被验证。</li>
+      <li><b>不是逐帧相同。</b>肉眼一致的作业会写：交付的代码的成片是按“看起来一样”守住的，不是按帧相等；编码器读的图片在第 1 版上限之内，成片是原版的编码器从这些图片做出来的。</li>
+      <li><b>哪些上限是放宽过的。</b>原版自己几次渲染不一样、上限因此放宽了的，紧接着再写一句：点出是哪条命令、哪几个量，按的是“原版自身差异的 1.5 倍”而不是这一版的固定值。</li>
+    </ul>
+    <p class="sub">原句在 <code>src/nanolize/product_result.py</code> 的 <code>not_held</code> 里。</p>
+  </div>
+
+  <div class="panel">
+    <h3>F. 报告和运行页上多出来的</h3>
+    <ul class="plain">
+      <li><b>哪一档。</b>报告和运行页认识“肉眼一致”和“在上限之内”；要求的和实际的不同时有一行说明。</li>
+      <li><b>五个量的表。</b>每个量一行：它是什么，读数，上限，用掉百分之几。</li>
+      <li><b>最差的几帧。</b>原版和候选并排、原地切换、放大的差异图。只在本机的报告和运行页上；发布到公开仓库的那一份不带画面。</li>
+      <li><b>没运行的行，重复的段落。</b>各一块，排在各单元的表后面。</li>
+      <li><b>作业过程中的事件名。</b>冻结定下哪一档：<code>product_match_visual</code>、<code>product_match_exact</code>、<code>product_match_tolerance</code>。比较的结果多一个 <code>product_within_bounds</code>。去重那一层的开始和结束：<code>product_passages</code>、<code>product_passages_settled</code>。</li>
+      <li><b>结果和报告里新出现的几个键，各一句话。</b>
+        <ul class="plain">
+          <li><code>unheld: "probe"</code>：抽帧的小命令上，“闪烁”这个量照量、照记，但不拿它判通过不通过。原因：抽出来的帧不相邻，两帧之间的变化不是闪烁。成片命令照常受它约束。已在分支里。<!-- src: STATE.md 21:07; DECISIONS.md D-visual-20 --></li>
+          <li>报告的第一句和五个量的表：写出读数最高的那个量是在哪条命令上读到的（<code>the largest share of a bound that was used is … read in the quick command …</code>），放宽过的上限后面标 <code>wider than the version's own</code>。已在分支里；运行页上还没有这两样。<!-- src: STATE.md 21:37 --></li>
+          <li><code>public_safe</code>：报告站点的清单和回执里的一个真假值。站点里有画面就是 <code>false</code>，发布工具拒绝发布它；另生成的一份不带画面的副本是 <code>true</code>，设了发布仓库时发布的只有这一份。已在分支里。<!-- src: STATE.md 21:26 --></li>
+          <li><code>evidence_at</code>：一次比较的记录里，指向这次比较自己那一份证据图片的目录。有了它，报告拿的是“决定交付的那一次比较”的画面，而不是最后一次的。读它的一半已在分支里，写它的一半在肉眼一致部分最后的交付里。<!-- src: STATE.md 20:42; logs/integration-review-1.md I-3 --></li>
+          <li><code>unmeasured</code>：量图片或者重新编码时机器自己出了错（不是候选的错），这次比较记为“没有比较”，并在这个键下留下那句错误（一行，最多 500 个字符）。这句话不给作者，不进结果、报告和发布的副本。在肉眼一致部分最后的交付里。<!-- src: logs/integration-review-1.md I-14 --></li>
+        </ul>
+        后两个随肉眼一致部分最后的交付在 21:55 合并；合并之后的代码里两个都找得到（<code>src/nanolize/product_runs.py</code>、<code>src/nanolize/job_tools/product.py</code>），它们的行为没有对着代码重读。<!-- src: STATE.md 21:55; the two files read at f580e3b3 --></li>
+    </ul>
+    <p class="sub">这一节是在 <code>b0c3e3ba</code> 上对着代码读的。21:55 合并进来的两部分（肉眼一致最后的交付，作业次序的修正）之后，除了上面两个键是否存在，没有再对。<!-- src: STATE.md 21:55 --></p>
+  </div>
+</section>
+
+<section id="departures">
+  <h2>5. 和方案页不一样的地方</h2>
+  <p>方案是意图，代码是事实。实现时凡是和方案页的写法不一样的地方都记了下来。</p>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c4">
+      <thead><tr><th>事项</th><th>方案怎么写的</th><th>实际怎么做的</th><th>为什么</th></tr></thead>
+      <tbody>
+        <tr><td class="id">成片守不住时的退路<!-- D-lead-5; BRIEF.md S5 --></td><td>“重新编一遍”行不通时，退到“成片按一组更宽的上限和原版比”。</td><td>退到逐帧相同，并写明原因。不引入更宽的上限。</td><td>那组更宽的上限要多宽，没有人量过。一个没量过的上限不如一个老实的退路。</td></tr>
+        <tr><td class="id">声明了取值范围的作业<!-- D-visual-5 --></td><td><code>sizes=all</code> 不写别的，就是肉眼一致加隐藏取值。</td><td>这一版里，声明了取值范围就按逐帧相同做，原因写 <code>hidden_values</code>。</td><td>隐藏命令的记录是把路径藏起来保存的，而图片的路径会说出抽到的是哪个值。要安全地做到，超出了这一轮能做的。</td></tr>
+        <tr><td class="id">图片的先后<!-- D-visual-3 --></td><td>按原版试渲染的记录里编码器读它们的顺序。</td><td>按路径的自然顺序（路径里的数字按数值比）。</td><td>记录里保存的是“读了哪些文件”，没有读的先后。顺序错了只会让“闪”这个量读得更高，不会让任何读数变低。</td></tr>
+        <tr><td class="id">“编码器”指什么，它读的别的文件<!-- D-visual-4 --></td><td>用原版记录下来的编码命令重新编。</td><td>“编码器”是渲染脚本启动的、写出成片的那一步。这一步读过或启动过的别的文件（脚本、列表、表、声音）必须和原版逐字节相同。</td><td>记录是按步骤保存的。没有这条规则，候选可以改编码器对图片做的事（比如一个滤镜脚本），成片仍然“是它图片的重编”。</td></tr>
+        <tr><td class="id">五个量量在什么颜色上<!-- D-visual-2 --></td><td>沿用容差那一档的量法。</td><td>量图片自己的红、绿、蓝，每个量取读数最大的通道。不先转成视频用的亮度和色度。</td><td>上限是 8 位的绝对级数。那种转换会把一级缩成 219/255<!-- src: DECISIONS.md D-visual-2 --> 级，还会把通道混在一起。</td></tr>
+        <tr><td class="id">报告里的画面有几帧<!-- src: logs/visual/to-report-evidence.md 4; DECISIONS.md D-report-1 --></td><td>每个量上最差的几帧。</td><td>每个输出最多三帧：用掉上限最多的那个量上最差的三帧。</td><td><span class="nodata">记录里没有写为什么是三帧</span></td></tr>
+        <tr><td class="id">契约里封存“验证的是哪个尺寸”<!-- BRIEF.md S2; D-contract-3; D-contract-4 --></td><td>契约里多封存三项：哪一档，哪一版上限，验证的是哪个尺寸；<code>sizes=</code> 对应契约里的一项。</td><td><code>sizes</code> 不存进声明，也不存进契约。它只决定主机声明哪些命令。只声明一条命令时，结果第一行写出命令名和尺寸，尺寸是从那一条命令渲染出的画面读出来的。声明了抽帧命令时（这次四个不写选项的长运行都是），第一行只写条数 <code>(2 commands)</code>，不写尺寸：方案要第一行说出验证的尺寸，这种情况下没有做到。</td><td>比较和冻结本来就只按声明的命令做：只声明一条，就只验证一条。</td></tr>
+        <tr><td class="id">去重：很小的组<!-- D-dedup-4 --></td><td>每组一个作者。</td><td>只留一份也省不到 400 个字符的组不交给作者。段落还要至少有 120 个非空白字符。</td><td>400 个字符大约 100 个 token<!-- src: DECISIONS.md D-dedup-4 -->，不值得一次作者调用和它的风险。六行只有右花括号的代码每个文件里都有，所以加了字符数的下限。</td></tr>
+        <tr><td class="id">去重：注释<!-- D-dedup-5 --></td><td>按行规整后，连续 6 行以上相同就是重复。</td><td>只有注释的行和空行一样跳过，代码后面的注释不算这一行的内容。</td><td>每个文件都带的许可声明会成为一段“重复”，把整个项目的文件连成一组。</td></tr>
+        <tr><td class="id">去重：怎么比较<!-- D-dedup-6 --></td><td>所有组合并之后，整片渲染一次。</td><td>一轮最多 20 组，每轮之后比一次，用的是每层之后的那种检查；交付的尺寸仍然在最后整片比一次。</td><td>每一层都是这样比的；一次并行调用最多带 20 个请求。</td></tr>
+        <tr><td class="id">去重：各单元信息量的基准<!-- D-dedup-3 --></td><td>这一层之后，基准按去重之后的样子重新算。</td><td>基准只升不降：取“原版”和“去重之后”里较大的。</td><td>基准降下去之后，作业自己退回到早先候选的操作会被拒绝，因为那些候选里是原版的文件。</td></tr>
+        <tr><td class="id">行级覆盖：Python<!-- D-lines-3 --></td><td>Python 记到行，换一种更慢的记录办法。</td><td>只在 3.12 及以后的解释器上记到行；更老的解释器照旧只记函数。</td><td>老解释器上能用的办法会让整次渲染慢几倍；3.12 起的办法每行只花一次代价。</td></tr>
+        <tr><td class="id">整部影片<!-- D-lead-6 --></td><td>端到端里，那部影片整片跑一遍，开跑前先告诉您。</td><td>没有跑。</td><td>它公开的代码只有在苹果电脑上才能完整构建：7 个程序的招牌要用苹果的文字框架，3 个程序用 Metal。<!-- src: DECISIONS.md D-lead-6 -->上一次作业用的那份副本和它的记录在已经下线的集群上，这台机器上没有。</td></tr>
+        <tr><td class="id">影片的样本是两份，其中一份是变体<!-- D-projects-1 --></td><td>从那部影片里取三四个场景程序。</td><td>两份。忠实的一份：5 个镜头，6 个程序，作者的代码不改。宽的一份：9 个镜头，10 个程序，多出来的 4 个程序用替身头文件代替苹果的文字框架，招牌是空白的，所以它不是作者的画面。<!-- src: logs/projects-report.md §1 --></td><td>忠实的那一份里只有两个程序共用代码，粗略数是 1,345 行；大块的重复在另外四个程序里，两对各 2,890 行和 2,574 行。<!-- src: DECISIONS.md D-projects-1 -->去重要在重复多的样本上验证，忠实的一份留作对照。</td></tr>
+        <tr><td class="id">影片样本的尺寸<!-- D-projects-2 --></td><td>画幅固定的项目用它自己的成片尺寸，那部影片是 2160×1080。</td><td>两份都按 960×480 渲染，这是影片自己的预览尺寸。</td><td>2160 下 5 个镜头渲染一次约 22 分钟，960 下两三分钟<!-- src: DECISIONS.md D-projects-2 -->；一次作业至少要把成片命令渲染四次。</td></tr>
+        <tr><td class="id">Blender：48 帧的片段<!-- D-lead-9; D-blender-8; D-blender-9 --></td><td>一个镜头，192 帧。</td><td>这个镜头开头的 48 帧（第 833 到 880 帧）。整个镜头仍然可以用同一套脚本加参数渲染，但整个镜头的那份声明从没有跑完过。端到端里跑了两次：第一次 24 帧，正式的一次 48 帧（第 3 节）。<!-- src: DECISIONS.md D-blender-10, D-lead-14; logs/blender-report.md §6 --></td><td>在不用排几个小时队就能拿到的 32 个处理器上，整个镜头渲染一次约 67 分钟<!-- src: DECISIONS.md D-lead-9 -->，而一次真实运行在第一个作者开始之前要把原版渲染四次。</td></tr>
+        <tr><td class="id">Blender：版本和降噪器<!-- D-blender-7 --></td><td>现成的 ARM 版 Blender 5.2.3 没有降噪器；并行去编译降噪库，可能不成功。</td><td>换成另一个发行版打包的 Blender 5.2.4，自带降噪库 OpenImageDenoise 2.5.1。没有编译任何东西。</td><td>找到了现成的。证明：影片的一帧在处理器节点上降噪，渲染两次像素相同，4 个线程和 8 个线程也相同。<!-- src: DECISIONS.md D-blender-7 -->代价：画面和 5.2.3 的不一样，不影响作业，因为参考和候选用同一个环境渲染。</td></tr>
+        <tr><td class="id">Blender：编码和声音<!-- D-blender-3 --></td><td>用短片自己的流程。</td><td>成片由一条直接的 ffmpeg 调用编码，用的是项目网页版的设置；声音是一条静音的立体声轨。</td><td>肉眼一致需要“一步读图片文件、写出成片”的编码步骤，放在作者要精简的代码之外。项目自己的那一步要用有授权的录音，仓库里没有。</td></tr>
+        <tr><td class="id">浏览器页面的帧数<!-- D-lead-12 --></td><td>360 帧。</td><td>120 帧。渲染脚本加了一个帧数参数，不写时仍是原作者的 360 帧。<!-- src: logs/projects-report.md §2 --></td><td>整片 360 帧在 16 个处理器上渲染约 14 分钟，带进程记录时约 75 分钟<!-- src: DECISIONS.md D-lead-12 -->；一次作业要带记录渲染一次、冻结再渲染两次、覆盖率一次、比较一次，估计 3 到 5 小时<!-- src: DECISIONS.md D-lead-12 -->。</td></tr>
+        <tr><td class="id">“重新编一遍”在哪里跑<!-- D-visual-10 --></td><td>验证器拿候选的图片，用原版记录下来的编码命令重新编一遍。</td><td>在验证器自己搭的目录里跑，里面只有候选的那些图片和原版那一步读过的其他文件；不在候选的目录里跑。</td><td>评审证明：在候选的目录里跑，候选可以让这一步跑到它自己加的代码，带着另一个成片通过（第 9 节）。代价是需要更多东西才能跑的编码步骤被封存为逐帧相同（第 10 节）。</td></tr>
+        <tr><td class="id">编码器“可重复”要试几次<!-- D-visual-14 --></td><td>原版的编码器不可重复时改按逐帧相同。</td><td>冻结时对原版的每次渲染把编码步骤再跑两遍；原版两次渲染的图片相同而成片不同，也算不可重复。比较时仍只跑一遍。</td><td>Blender 镜头原来的编码设置 8 次里编出 3 个不同的成片，试一次有不小的机会碰巧通过。<!-- src: DECISIONS.md D-visual-14 --></td></tr>
+        <tr><td class="id">“差得远的像素”怎么数<!-- D-visual-13; D-visual-16 --></td><td>相差 8 级以上的像素不超过 0.5%。</td><td>一个像素有任何一个通道差 8 级以上就算一次。第一部分合并时是按通道分别数、取最大的，已改；上限的版本号不变。</td><td>按通道数，在不同通道里差得远的像素被分开算，最多放过三倍的像素（带透明度时四倍）。<!-- src: DECISIONS.md D-visual-13 --></td></tr>
+        <tr><td class="id">公开发布的报告里的画面<!-- D-lead-16 --></td><td>报告页上有原版和候选并排、可切换的画面，以及放大的差异图。</td><td>本机的报告和运行页有；发布到公开仓库的那一份没有，页面上写明画面被留下了、在哪里。</td><td>主分支上，作业开始时的一个设置就会让报告在交付时自动发布到公开仓库，那时报告里没有任何画面。现在有了，一部私有影片的几帧会在所有者不知情的情况下公开。发布收不回来。要不要加一个允许的开关留给您定（第 11 节）。<!-- src: DECISIONS.md D-lead-16 --></td></tr>
+        <tr><td class="id">证据图片留几份<!-- D-lead-19 --></td><td>报告里有最差的几帧。</td><td>每次比较各留一份（每个输出最多三帧、每帧三张），这一版不清理。写图片的那一半随肉眼一致部分最后的交付在 21:55 合并。<!-- src: STATE.md 21:55 --></td><td>只留最后一次比较的话，最后一次比的是被放回的候选时，交付的那一份就没有画面。不在交付时再比一次，是因为那要多渲染一整遍（Blender 片段上 21 分钟<!-- src: DECISIONS.md D-lead-19 -->），还会改动作业的次序。</td></tr>
+        <tr><td class="id">Blender 镜头的编码设置<!-- D-blender-11 --></td><td>用项目自己的编码设置。</td><td>编码步骤给 x264 一个线程，别的设置不变。</td><td>项目自己的设置（四个帧线程加码率上限）对同样的图片编不出同一个成片，按规则只能封存为逐帧相同，就验证不了肉眼一致。<!-- src: logs/blender-report.md §4.3 --></td></tr>
+        <tr><td class="id">端到端没有在交付之前跑完<!-- D-lead-24, D-lead-26, D-lead-27, D-lead-28 --></td><td>端到端是最后一步，在四个项目上跑完再交付；去重在那部影片的一部分上验证，肉眼一致在 Blender 的镜头上验证。</td><td>到这一页发布时，分阶段开始的四次长运行里只有浏览器页面跑完并交付（封存为逐帧相同）。两次 Blender 运行和影片宽的一份都没有交付。中间提交上的影片忠实的一份被维护切断，在登录用的机器上继续之后 22:28:36 交付（逐帧相同）。最终提交上跑完的是三次小运行：小的图片项目由两个代理各主持一次（肉眼一致，交付和原版相同，没有用到上限），仓库自带的例子由 Codex 主持（逐帧相同）。所以这时：带着重复段落改动交付过的作业只有一次，不在最终提交上，也不是肉眼一致；没有一次模型的改动以“在上限之内、但不相同”被接受过。还在进行的几次见第 3 节。</td><td>Blender 第一次因为内存不够被终止（几个作者同时渲染，这一版的一条限制）；另外三次在 21:58 被机房的维护切断，当时说节点最迟两天后才交还（实际上一个小时之后，22:58:58，这次工作的作业又开始运行）。您要的是快，所以不等；之后的安排见第 3 节开头。<!-- src: logs/cluster-report.md §6; DECISIONS.md D-lead-27 --></td></tr>
+        <tr><td class="id">端到端什么时候开始<!-- D-lead-13 --></td><td>各部分都做完之后，最后一步是端到端。</td><td>长时间的运行在分支上有了它用到的部分之后就开始，Blender 的片段先后跑两次；原定最终提交再对每一份交付判一次，实际做到多少见第 3 节。</td><td>等最后一个部分合并再开始，Blender 的运行要到世界协调时 22:30 左右之后再过 4 到 5 小时才结束。<!-- src: DECISIONS.md D-lead-13 --></td></tr>
+        <tr><td class="id">抽帧的小命令受哪些上限约束<!-- D-lead-21; D-visual-20 --></td><td>五个量对每条命令都一样。</td><td>抽帧的小命令不受“闪烁”约束（照量、照记）；成片命令五个量都受约束。</td><td>闪烁说的是相邻两帧之间的变化。抽出来的帧不相邻：一个远在上限之内的缓慢漂移，在两张抽出的帧之间会读成闪烁，老实的候选会被拒绝，甚至让作业停住。<!-- src: logs/integration-review-1.md I-4 --></td></tr>
+        <tr><td class="id">“差得远的像素”的数法改了，上限的版本号没改<!-- D-lead-23; D-visual-16 --></td><td>上限有版本号，改了量法就该换版本。</td><td>还是第 1 版。</td><td>按通道数的那种办法只存在于这个分支较早的几个提交里，从没有发布过。唯一在旧数法的提交上跑过的作业是这次自己的 Blender 第一次；它的两次比较都是逐字节相同，没有留下任何读数，也不再继续（第 10 节）。</td></tr>
+        <tr><td class="id">只在成片上才显出问题的一组重复段落<!-- D-lead-23; D-dedup-24 --></td><td>去重的结果在交付的命令上比较，出了问题的组退回给它的作者修。</td><td>不修：在成片的尺寸上比一次，改变了成片的组直接放回，各单元自己的精简照留。</td><td>赶在定稿之前只来得及做不带修复的这一种。修正已提交，评审方核对过（成片尺寸上的比较从 7 次降到 3 次，各单元保住自己的精简），21:55 已合并（<code>c230b4d3</code>）。<!-- src: STATE.md 21:26, 21:55; logs/integration-review-1.md I-23 --></td></tr>
+        <tr><td class="id">做的顺序<!-- BRIEF.md §1, §4 --></td><td>五步依次做，每一步结束时有评审和一次真实运行。</td><td>分成九个部分、由七个会话并行做；改代码的六个部分里五个各有专门的评审（有的在它的第一部分合并之后，修正随后合并），另一个由合并之后的整体评审读过；真实运行集中在主分支的对照和最后的端到端。</td><td>您要求调动多个会话尽快完成。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="found">
+  <h2>6. 发现了但这次没改的</h2>
+  <p>过程中在主分支已有的代码里发现了下面几处。它们都在方案之外，都不妨碍这次的工作。按您一贯的要求，路上发现的缺陷先报告：这个拉取请求里没有改它们。每一处写明是怎么发现的、核对到了什么程度。<!-- src: logs/cluster-report.md §2a; logs/cluster/no-model.md §8; logs/visual/R2-report.md; DECISIONS.md D-lead-10 --></p>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c5f">
+      <thead><tr><th>#</th><th>缺陷</th><th>在哪里</th><th>后果</th><th>怎么发现的，核对到什么程度，建议</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1</td><td><b>“检查都在本机跑”的环境变量到不了作业。</b>在启动作业的终端里设了 <code>NANOLIZE_CHECK_EXECUTOR=local</code>，试渲染照做，作业不照做：作业的工作进程只保留一份名单上的环境变量，这个名字不在名单里。</td><td><code>src/nanolize/execution.py</code> 第 80–119 行（名单 <code>SYSTEM_ENV</code>）、第 2138–2154 行（<code>_worker_environment</code>）、第 3270–3272 行（启动工作进程）。读这个变量的地方：<code>src/nanolize/check_executor.py</code> 第 1117–1118 行和第 2020 行。行号是主分支 <code>903de3b5</code> 的。</td><td>作业的执行方式留在 <code>auto</code>、机器上又有调度器的命令时，作业会把渲染提交给调度器，尽管终端里说的是本机。</td><td><b>发现：</b>不调用模型、在计算节点上走主分支的产物模式时。读了源码；在节点上打印过工作进程的环境，里面没有这个变量。没有看到一个工作进程真的提交了任务。代码自己的说明写的是“只对这个进程有效”，所以也可能是有意的，那问题就在变量的说明上。<br><b>建议：</b>把名字加进名单（一行，加一个测试），或者在说明里写明作业要另外指定在本机跑。</td></tr>
+        <tr><td class="id">2</td><td><b><code>auto</code> 下，探测被调度器拒绝时，所有渲染悄悄改在发起作业的机器上做。</b></td><td><code>src/nanolize/check_executor.py</code> 第 2080–2092 行（主分支的行号）。</td><td>在限制每个用户任务数的集群上，被拒绝是常事。放在登录机上的作业就会在登录机上渲染，没有人选过这样做。作业的事件里会写它退回了本机。</td><td><b>发现：</b>同上。读了源码，没有运行。<br><b>建议：</b>代码先不动。集群上的运行说明写明“指定用调度器还是本机，不要留 <code>auto</code>”；或者对产物作业拒绝这种退回，因为它的渲染是最重的部分。</td></tr>
+        <tr><td class="id">3</td><td><b>产物作业的冻结没有别的冻结都有的那条退路。</b>普通作业在封存之前，节点用不了时会改在本机重做；产物作业渲染原版的那一段没有包在这条退路里。</td><td>退路：<code>src/nanolize/check_executor.py</code> 第 2388–2406 行（<code>in_freeze</code>），普通冻结的两处调用在 <code>src/nanolize/job_tools/freeze.py</code> 第 713 行和第 2000 行。产物的参考渲染：<code>src/nanolize/job_tools/product.py</code> 第 401–449 行；<code>src/nanolize/product_runs.py</code> 第 1060–1067 行（主分支的行号）。</td><td><code>auto</code> 下的产物作业，如果探测之后、渲染原版期间节点丢了，会在冻结里以“节点丢失”结束（<code>src/nanolize/execution.py</code> 第 9677 行）；普通作业这时会挪到本机继续。</td><td><b>发现：</b>同上。读了源码，没有运行；也可能是有意的。<br><b>建议：</b>把参考渲染也包进这条退路，加一个“第一批渲染时拿走节点”的测试；或者写明产物作业从不挪动，因为它的渲染要固定在一种节点上。</td></tr>
+        <tr><td class="id">4</td><td><b>指定进程记录程序的环境变量 <code>NANOLIZE_STRACE</code> 同样到不了作业。</b></td><td><code>src/nanolize/product_trace.py</code> 第 87–93 行；<code>src/nanolize/execution.py</code> 第 80–119 行（同一份名单；主分支的行号）。</td><td>记录程序只靠这个变量指定时，试渲染能记录，作业的工作进程找不到它。这套集群上它就在节点自己的搜索路径上，所以没有表现出来。</td><td><b>发现：</b>同上。读了源码，没有运行。<br><b>建议：</b>把名字加进名单，和已经在名单里的解码工具的两个变量放在一起。</td></tr>
+        <tr><td class="id">5</td><td><b>渲染自己就能让一次失败被记成“没有比较”。</b>判断“沙箱程序在命令开始之前就结束了”靠的是三件命令自己也做得到的事：退出状态不是 0，标准输出是空的，错误输出以沙箱程序的名字开头。</td><td><code>src/nanolize/product_runs.py</code> 的 <code>_unmade</code>；<code>src/nanolize/job_tools/product.py</code> 里把这种记录记为“没有比较”的那两行。规则在主分支 <code>903de3b5</code> 里就有。<!-- src: logs/visual/R2-report.md, finding 2 (its line numbers, 341 to 349 and 1244 to 1245, are of the reviewed tree, not of main) --></td><td>一次应当记为“失败”的渲染被记成“没有比较”（验证器故障）。</td><td><b>发现：</b>对肉眼一致那一部分的第二次挑错评审，运行证实；它不是这次新写的规则。<br><b>建议：</b>记录里没有写。</td></tr>
+        <tr><td class="id">6</td><td><b>验证器的解码器在规定时间里读不完的成片，被记成“没有比较”。</b>读一个成片要多久取决于成片本身，而成片是候选写的。</td><td><code>src/nanolize/job_tools/product.py</code> 里处理“没有及时读完”的那几行；时间是 <code>product_runs.FINGERPRINT_SECONDS</code>（600 秒）。主分支里就有。<!-- src: logs/visual/R2-report.md, finding 5 (line numbers 1246 to 1250 of the reviewed tree) --></td><td>同上一条：一次差异可能以较弱的名义留在记录里。</td><td><b>发现：</b>同一次评审。只是读代码得出的，没有造出这样的成片来试（要读十分钟以上才看得出）。<br><b>建议：</b>记录里没有写。</td></tr>
+        <tr><td class="id">7</td><td><b>命令里的程序写成绝对路径时，作业导不出可移植的验证包，而产物模式的技能没有明说。</b>这一条是在这个分支上看到的；规则在主分支里就有，这次没有改。</td><td>拒绝的是导出验证包的那一步：<code>src/nanolize/verification_bundle.py</code>，主分支 <code>903de3b5</code> 的第 205 行。普通作业的技能写了“命令里不要有读起来像绝对路径的东西，否则导不出验证包”；产物模式的技能只说评审回执里的 <code>bundle_notes</code> 是导出程序自己的话、不拒绝任何东西。这次运行的回执里有没有这条提示，没有去读。</td><td>结果和交付都不依赖这个包，作业自己也写明：验证包不可用，这不算通过，和参照的比较仍然是证据。少的是一份可以拿到别处重新核对的包。</td><td>最终提交上由 Codex 主持的小图片项目那次真实运行里发现：主机为了照顾登录用的机器，在渲染命令前面加了一个绑定处理器的程序，写的是绝对路径。由负责集群的会话读作业的记录核对；主分支的那一行和两份技能是负责合并的会话读的。建议：在产物模式的技能里加一句，或者导出时把这种命令换成可移植的写法。<!-- src: logs/cluster-report.md §7.3; STATE.md 23:07; main 903de3b5 and the two skills read by the lead 23:33 --></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">主分支还有一处缺陷这次改了，不在上表里：产物作业的体积数字在渲染需要第三方目录下的文件时算错（第 3 节，浏览器页面那次运行）。<!-- src: DECISIONS.md D-lead-25 --></p>
+    <p class="sub">这次新写的代码里有一处，在真实的结果上看到了、没有改：<b>结果的单元表不把共用文件和它的单元放在一起显示。</b>重复段落那一层留下一组之后，新的共用文件不算在任何单元的行里，所以共用它的两个单元单看各自的行，显得比它们实际还需要的代码小得多。影片忠实的一份上：两行读出来是少了 72.5%，连同共用文件是 48,770 对 80,161 token，少了 39.2%。作业的总数是对的。报告页在表下面有一句说明；单元表本身没有改。<!-- src: logs/dedup-report.md, "The real job's delivery", Open points item 3 --></p>
+    <p class="sub">另外三件不算代码缺陷、但值得知道的事。一，机器上缺解码工具或沙箱程序时，产物样本的测试会自己跳过，而不是失败：在一台没有工具链的节点上，测试全部通过，其实什么也没有测到。这次跑测试的脚本把跳过的个数单独打印一行。<!-- src: logs/cluster-report.md §2a, the last paragraph -->二，给验证器指定解码器的环境变量有意不传给渲染，但试渲染的回答只显示渲染自己的“找不到 ffmpeg”，主机得自己知道要在声明里加环境。<!-- src: logs/cluster/no-model.md §8, item 3 -->三，<code>tests/test_check_executor.py</code> 里两个关于试渲染的测试，在计算节点上用 8 个进程并行跑这个模块时失败（读到的内存峰值是 0）。在主分支自己的源码上同样失败：2 个失败，122 个通过；单独跑时第一个通过；另一轮用 16 个进程时这个模块通过了。所以它出在节点上的并行，不是这次改动带来的。<!-- src: logs/lines-report.md §8, the table of the three failures; STATE.md 20:27 -->自动检查怎么说：<code>58c63f14</code> 上的那一整轮自动检查，失败的四个测试里没有这两个。<!-- src: STATE.md 21:42 --></p>
+  </div>
+</section>
+
+<section id="decisions">
+  <h2>7. 替您做的决定</h2>
+  <p>您说中途需要决定的事不用问，做好记录。下面是本来会问您的那些决定，相近的合在一行；每一条的时间和原文在工作记录里。和方案不一样的那些已经在第 5 节，这里不重复。</p>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>方面</th><th>决定</th><th>为什么</th></tr></thead>
+      <tbody>
+        <tr><td class="id">怎么组织<!-- D-lead-2; D-lead-3; D-lead-4 --></td><td>一个最终分支，每个部分一个临时分支，合并后从远端删掉。九个部分分给七个会话，每个部分有一个负责的会话。提交用仓库里已有提交的身份。工作区按您的要求放在共享存储上。</td><td>并行做又互不踩脚；几个部分都要改的那几个文件，约定各自只动自己的函数。</td></tr>
+        <tr><td class="id">用哪个 Codex<!-- D-lead-1; src: logs/cluster-report.md §4 --></td><td>您写的那个 Codex 会话编号在这台机器上不存在。机器上只有一个在运行 Codex 的会话；没有往它里面输入，而是照它的配置另开了新的 Codex 会话来做验证。</td><td>那个旧会话装的是没有产物模式的版本，也不该打断它。</td></tr>
+        <tr><td class="id">封存的记录怎么读<!-- D-contract-1; D-contract-2; D-contract-6; D-visual-1 --></td><td>声明里没写 <code>accept</code> 时，规整后的声明不添这个键。修改之前冻结的契约读作“要求并执行逐帧相同”。原因的代码和它的文字放在同一张表里。</td><td>旧的声明和旧的记录保持逐字节不变；新的默认只对从现在起冻结的作业生效；有代码就一定有文字。</td></tr>
+        <tr><td class="id">结果里的句子<!-- D-contract-3; D-contract-4 --></td><td>只声明一条命令时，第一行写出命令名和画面大小；声明多条时照旧只数条数。“没有渲染别的尺寸”这句话在声明里没有取值范围时说。</td><td>默认的作业正好是一条命令；写了 <code>accept=exact sizes=all</code> 的作业要说出和以前一样的句子。</td></tr>
+        <tr><td class="id">原版的图片怎么保存<!-- D-visual-6 --></td><td>无损地打包成一个视频文件，每个输出、每次渲染一个，不保存成一张张图片。</td><td>契约里一个文件一个摘要；量差异的代码照旧读两个视频文件。</td></tr>
+        <tr><td class="id">冻结时查不出来怎么办<!-- D-visual-8 --></td><td>冻结时如果没能查出成片能不能按图片守住（解码没跑起来、时间用完了），作业不失败，按逐帧相同继续，原因写 <code>not_measured</code>，那句话留在契约里给您看。</td><td>让冻结失败，会使“要求肉眼一致”比“要求逐帧相同”更不可靠，而原因和代码无关；悄悄按逐帧相同做又会把这件事藏起来。</td></tr>
+        <tr><td class="id">抽帧命令里的“闪”（最初的决定，后来改了）<!-- D-visual-7 --></td><td>最初定的是：抽帧命令里相邻的两帧其实隔着好多帧，“差异不能闪”照样量、照样约束。</td><td>当时的理由：隔得远的帧之间差异更不像，这个量只会读得更高，所以抽帧命令是更严的那一个；交付由整片决定。合并后的评审证明这会拒绝老实的候选，甚至让作业停住，于是改成照量、不约束（下面“合并后的评审，前一半的发现怎么处理”一行，和第 5 节）。</td></tr>
+        <tr><td class="id">行级覆盖：记什么<!-- D-lines-1; D-lines-7; D-lines-9; D-lines-10 --></td><td>作业只记原版文件的行号；那几行的文字在调用作者时从原版读出来。没运行过的 Python 函数整段告诉作者，包括定义它的那一行。解释器自带的库和安装的包不记。</td><td>把文字存进记录等于多存一份源码，同样会过时。提示的意思是“这个函数没被用到”。作业只关心自己目录里的文件。</td></tr>
+        <tr><td class="id">行级覆盖：量多少<!-- D-lines-2; D-lines-4; D-lines-8; D-lines-11 --></td><td>Clang 用和 GNU 编译器相同的那种计数方式。最多量 4 条命令，每次带计数的渲染最多用参考渲染的 4 倍时间再加固定的余量。一个文件最多告诉作者 80 段，一次调用最多 400 段，长的优先。<!-- src: DECISIONS.md D-lines-8, D-lines-11 --></td><td>两种编译器走同一条读取的路。4 倍是给解释型语言留的余地：C++ 小样上实测只有 1.1 倍<!-- src: DECISIONS.md D-lines-11 -->。段数的上限是选的，不是量出来的。</td></tr>
+        <tr><td class="id">行级覆盖：只做测量的命令<!-- D-lines-6 --></td><td>做成模块自己的命令，不加进 <code>nanolize</code> 的子命令列表。</td><td>它是人手动跑几次的工具；加子命令还要改命令列表、文档和固定它们的测试。</td></tr>
+        <tr><td class="id">去重：怎么接进作业<!-- D-dedup-1; D-dedup-2; D-dedup-8; D-dedup-11 --></td><td>两个作业工具加一个请求里的键。一组的作者写出范围时有自己的拒绝原因。结果里多一块 <code>passages</code>。不是产物作业的那种作业看不到这个键。</td><td>不新建单元，不改声明的格式（您确认的第一处）。一组的调用要和“一次给几个单元”的普通调用分得开。</td></tr>
+        <tr><td class="id">去重：主单元和新文件<!-- D-dedup-7; D-dedup-10 --></td><td>主单元是这一组里不依赖组内别的单元的那个；有几个时取重复字符最多的。新文件叫 <code>shared_&lt;编号&gt;</code>，放在主单元重复最多的那个文件旁边；头文件居多时用 <code>.h</code>，别的 C 类文件用 <code>.inc</code>。结算之后告诉主单元的作者，这个文件归它精简。</td><td>别的单元要排在主单元之后，所以主单元不能反过来依赖它们。<code>.inc</code> 不会被构建脚本当成单独的源文件去编译。不告诉的话，这个新文件没有人负责精简。</td></tr>
+        <tr><td class="id">去重：上限和收尾<!-- D-dedup-4; D-dedup-9 --></td><td>一组最多 120,000 个重复字符<!-- src: DECISIONS.md D-dedup-4 -->，超过的按文件切开。结算过的层不再打开。</td><td>一个作者面对的重复代码要有上限。这些常数都没有在真实运行上校准过。重新打开一层要把基准再降下去，和“只升不降”冲突。</td></tr>
+        <tr><td class="id">作者：给哪一套说明<!-- D-authors-1; D-authors-2 --></td><td>由调用作者的那一方读封存的契约来决定。读不出来时给逐帧相同的那一套。工作区里的那份契约不写它的作业不会用的比较规则。</td><td>工作区的契约是在冻结之前生成的，说不出作业按哪一档比。给错成逐帧相同的说明，没有哪次比较会因此拒绝它。</td></tr>
+        <tr><td class="id">作者：反馈和取舍<!-- D-authors-3; D-authors-4 --></td><td>只给数字，不给参考画面。合起来超限时按“省下的字节除以用掉的上限”取舍。</td><td>第 2 节 E。</td></tr>
+        <tr><td class="id">报告带画面<!-- D-report-1 --></td><td>肉眼一致的作业，报告里带证据图片，并且在报告里明说。没有新的开关。报告页的文字保持英文。</td><td>方案要求报告里有最差的几帧。报告只在您发布的地方公开；页面带了画面就不能再说“不含媒体文件”。</td></tr>
+        <tr><td class="id">真实运行怎么启动<!-- D-cluster-6; D-cluster-7; D-lead-11 --></td><td>主机会话放在计算节点上，作业的每次渲染都在那台节点上做。被测的代码装在一份隔离的运行环境里，您机器上已安装的插件不动。请求的写法见第 3 节表下。</td><td>登录机只有很少的处理器，由所有会话共用。给后三个项目写了 <code>render=</code>：这些项目是为这次工作裁出来的，文档里只有一条成片命令；要验证的是去重、行级覆盖和肉眼一致，不是主机找不找得到命令。</td></tr>
+        <tr><td class="id">在计算节点上跑命令<!-- D-cluster-1; D-cluster-2; D-cluster-5; D-cluster-8; D-blender-1; D-blender-2; D-blender-5; D-blender-6 --></td><td>占住一个长时间的节点任务，各会话的测试和短命令在里面按步骤跑。工具链复制了一份自成一体的。Blender 从共享存储上直接启动，不再套自己的沙箱；它的两条命令按 32 个处理器来排。端到端要用的节点提前排上。</td><td>从登录机直接起步骤在这里不通；短任务的队列对每个用户有个数限制，而所有会话是同一个用户。作者的会话只看得到设置里放行的目录，一个目录好放行。产物的渲染本来就在 nanolize 的沙箱里。</td></tr>
+        <tr><td class="id">浏览器页面用 120 帧<!-- D-lead-12 --></td><td>端到端里浏览器页面的成片渲染 120 帧，不是原作者的 360 帧。每次渲染都给 16 个处理器；原作者的编码参数不改。</td><td>360 帧渲染一次约 14 分钟，带进程记录约 75 分钟；一次作业要渲染好几遍，估计 3 到 5 小时。<!-- src: DECISIONS.md D-lead-12 -->改编码参数就不再是原作者的成片。</td></tr>
+        <tr><td class="id">长的运行分阶段开始<!-- D-lead-13 --></td><td>要跑几小时的运行，在分支上有了它用到的部分时就开始；原定最终提交对每一份交付再判一次（实际做到多少见第 3 节）；页面写明每次运行用的提交。</td><td>等最后一个部分合并再开始，Blender 的运行要晚四五个小时才结束。</td></tr>
+        <tr><td class="id">Blender 的片段跑两次<!-- D-lead-14 --></td><td>肉眼一致的第一部分一合并就开始第一次（24 帧）；评审的修正合并后在另一个节点任务里开始正式的一次（48 帧）。多花一次小项目的真实运行。</td><td>第一次是第一个真实的肉眼一致作业，早一个小时暴露问题；它的作者是老实的，评审找到的漏洞不决定它的结果。</td></tr>
+        <tr><td class="id">多开一个只为跑自动检查的拉取请求<!-- D-lead-15 --></td><td>另开一个草稿拉取请求，指向分支的一份副本；副本只在它自己的检查跑完之后才往前移。PR #110 可以评审时关掉它、删掉副本分支。两个部分为了同样的目的各开过一个草稿拉取请求。</td><td>每次推送都会取消前一次检查，而各部分每隔几分钟合并一次，头一个小时里 PR #110 没有一次检查跑完。</td></tr>
+        <tr><td class="id">公开发布的报告不带画面<!-- D-lead-16 --></td><td>画面留在本机的报告和运行页里；发布出去的那一份没有，并写明。这次改动里不加开关。</td><td>发布收不回来；安全的默认只多一句话；一个没人要求的开关该由您决定（第 11 节）。</td></tr>
+        <tr><td class="id">制止另一个会话正在进行的删除<!-- D-lead-17 --></td><td>把那套搬迁脚本的目录改了名，让它起不了新的脚本；逐条读过命令行之后，按进程号结束了四组进程。然后告诉了那个会话和您。没有删、没有恢复任何东西。</td><td>您的规矩是不碰别的会话的东西；这是停下一次正在进行的删除的唯一办法（第 8 节）。</td></tr>
+        <tr><td class="id">合并者直接修一处合并缺陷<!-- D-lead-18 --></td><td>“作业的次序不认识在上限之内”这一处，由负责合并的会话直接在分支上提交修正和两个测试，不等负责那段代码的会话。已经在更早的提交上开始的运行不停；有哪次在交付前停下，就换到带修正的运行环境上继续，并在页面上写明。</td><td>每一个在上限之内通过的肉眼一致作业都会碰到，而 Blender 正式的那次运行几分钟后就要开始。</td></tr>
+        <tr><td class="id">每次比较的证据图片各留一份<!-- D-lead-19 --></td><td>每次比较把它的最差几帧写进自己的目录，比较结果的那一行记着是哪个目录；报告读交付的那一行指的目录。这一版不清理。</td><td>另一个办法是交付时再比一次：要多渲染一整遍，还会改动次序，而次序的记录是逐行固定的。代价是作业的私有状态随比较的次数变大。</td></tr>
+        <tr><td class="id">Blender 的两次运行不重跑<!-- D-lead-20 --></td><td>两个主机都读过测试项目自带的一份说明，里面用文字写了该怎么声明。不重新开始；页面上写成一条限制（第 3 节）。</td><td>这两次运行要验证的是肉眼一致从头到尾走通，和声明是谁想出来的无关；重来一次各要多花约 40 分钟；影片宽的那一份的主机没有读过任何提示，是独立的证据。</td></tr>
+        <tr><td class="id">肉眼一致里几处由负责的会话定的<!-- D-visual-13; D-visual-14; D-visual-15; D-visual-16; D-visual-17; D-visual-18 --></td><td>上限被原版自身的差异放宽时不封顶，但结果里写明哪个上限被放宽、从多少放到多少。“差得远的像素”改按像素数之后，上限仍叫第 1 版。渲染自己关掉的目录里的文件，算渲染没有交出这些文件。</td><td>放宽的依据只来自原版自己的渲染，作者改不了；封顶会把自带噪声的项目赶回更弱的成片比较；封顶的数今天没有测量作依据。版本号指的是固定的那组数，而它没有变。</td></tr>
+        <tr><td class="id">测试环境被删之后重建在工作目录里<!-- D-cluster-12; D-cluster-15 --></td><td>测试用的 Python 重建在这次工作自己的目录里，44 个包的版本和被删的那一份相同；浏览器环境也重装在里面。另外在不限个数的空闲队列里多排了一个只跑测试的节点任务。</td><td>不再依赖工作目录之外的任何东西（第 8 节）。</td></tr>
+        <tr><td class="id">合并后的评审，前一半的发现怎么处理<!-- D-lead-21 --></td><td>要紧的几处都改，不只是报告，分给了各部分：声明了小命令的作业会停在交付之前的那一处，分两半改（作业的次序把改动一个一个放回去，直到每条声明的命令都通过；抽帧的小命令不再受“闪烁”那个上限的约束，读数照记）；没有结束的计数步骤，试过一次之后作业不带提示继续；作者拿到错的重放步骤那一处，虽然原因在主分支，也改。正在跑的运行不停。</td><td>闪烁说的是相邻两帧之间的变化；抽帧的小命令读到的是不相邻的帧之间的变化，一个远在上限之内的缓慢漂移会被读成闪烁。重放步骤那一处改而不只是报告，是因为这次的默认声明和肉眼一致作者的工作方法让它真的咬人。运行不停，是因为比较照常决定结果；万一停在交付之前，换到最终提交的运行环境上继续。</td></tr>
+        <tr><td class="id">合并后的评审，后一半的发现<!-- D-lead-22 --></td><td>没有一处会让运行停下。量图片或重新编码时机器自己出的错，错误的那句话要留在所有者读得到的地方；作者读到的文字里有两处和实际不符，改字；计数步骤因为时间不够被跳过时要留下一条事件。五处小的由各部分自己定，在报告里写明留了什么。有一处不改，写成限制（第 10 节）。</td><td>不改的那一处（作业估计一次比较要多久的办法）：肉眼一致多出来的工作和一次渲染相比只有几秒。</td></tr>
+        <tr><td class="id">第二轮评审的发现怎么处理<!-- D-lead-23 --></td><td>评审报了十五处（在记录里合成 14 条），没有一处会让作业停下、让没比较过的成片交付、或者让画面进到发布的副本里。上限的版本号不改；带画面的站点改成自己写明不能公开；“图片相同而成片不同”改成每一对渲染都比；其余小的由各部分改能几行改完的，剩下的写进各自的报告。</td><td>版本号的理由见第 5 节。别的都是小改动，改比解释便宜。</td></tr>
+        <tr><td class="id">两次 Blender 运行没结束就交付（定的时候两次都还在跑；之后都没有交付，见下面几行）<!-- D-lead-24 --></td><td>最终提交、它的自动检查、最终提交上的几次短运行、对已有交付的再判定和这一页先做完、先交给您；这一页写明两次 Blender 运行那一刻各在哪一步、各在哪个提交上。它们结束之后，在 nanolize 之外判定，再更新这一页。</td><td>当时的估计（它们主机自己估的，不是量出来的，后来两次都没有走到）：第一次大约 23:30 到 00:00 交付，正式的一次不早于 01:00。您要的是快；分支里没有东西取决于它们的结果。不停掉它们，是因为它们是仅有的两次真实项目上的肉眼一致运行。</td></tr>
+        <tr><td class="id">浏览器页面那次运行的体积数字<!-- D-lead-25 --></td><td>主分支原有的缺陷，在这个分支里改，带测试；那次运行不重跑，页面写明记下的数为什么错，并给出按改正后的规则重算的数。来不及进最终提交的话，作为之后的一个提交，页面写明短运行是在哪个提交上跑的。</td><td>体积是产物结果的第一个数，这次工作自己的运行把它显示成了荒唐的值。别的主分支缺陷只报告不改（第 6 节）；这一处改，是因为它直接让这次交付的结果读不成。</td></tr>
+        <tr><td class="id">Blender 第一次因为内存被终止之后<!-- D-lead-26 --></td><td>不在旧提交上重开。同一个请求（24 帧）在最终提交上和几次短的运行一起新开一次，作业按三个渲染同时跑来申请内存；它是最终提交上 Blender 的证据，结束之后补到这一页。正式的一次申请的内存和第一次一样：先查清能不能不重开就调整；不行就照原样跑，结果怎样这一页照写。不手改任何运行的东西，不终止任何运行。</td><td>第一次本来就带着三处后来改掉的问题；它已经给出的（封存，第一个候选相同，带计数的渲染）留在这一页上。</td></tr>
+        <tr><td class="id">计算节点被收回之后<!-- D-lead-27 --></td><td>最终提交定为 <code>617ed920</code>：体积数字的修正按手头的证据合并（第 3 节）。测试的证据用拉取请求的自动检查。最终提交上的小运行改在登录用的机器上主持，一次一个。不用 GPU 节点：您说过不跑 GPU 作业，这一条不放宽。被切断的两份影片各在自己的提交上继续（当时定的是都等节点；忠实的一份随后改为不等，见下一行）；Blender 正式的一次不继续，改为在最终提交上新开 24 帧的一次。分支、拉取请求和这一页在自动检查通过、小运行读过之后交给您；这一页写明维护切断了哪些运行、各自到那时显示了什么，那些运行结束之后再更新。</td><td>不是这次工作造成的；节点最迟两天后才交还。各次运行的记录都完整，没有丢。</td></tr>
+        <tr><td class="id">影片忠实的一份改在登录用的机器上继续<!-- D-lead-28 --></td><td>不等节点。剩下的是一次成片比较和交付，在这台机器的 4 个处理器上估计 15 到 30 分钟；排在图片项目那一次之后。只用这次运行自己的运行环境和技能自己的“继续”，一次只渲染一个；继续被拒绝、或者看起来不对，就停下、记下来，不换别的办法。</td><td>它是去重那一层唯一的一次真实运行，它的交付就是方案要的那个数。沙箱和进程记录在这台机器上试过能用（沙箱在这里没有自己的进程空间）。<b>结果：</b>继续被接受（22:21:53），只重做了被切断的那一次比较，22:28:36 交付；那次渲染用了 330.8 秒。<!-- src: logs/cluster-report.md §4a, §7 --></td></tr>
+        <tr><td class="id">删掉和取消的东西<!-- D-cluster-3; D-cluster-10 --></td><td>取消了四个自己提交的节点任务，它们都还没有承载任何人的成果。删了一个 2.1 MB<!-- src: DECISIONS.md D-cluster-10 --> 的临时目录，它所属的请求已经异常结束。各部分为变基和评审建的临时工作目录，在合并之后由建它的会话删掉，各有记录。<!-- src: DECISIONS.md D-lines-16, D-lines-17, D-dedup-20, D-dedup-22, D-blender-13; logs/projects-report.md §5 -->收尾时的清单见这一节最后的表。</td><td>您允许删掉不需要的目录，要求做记录。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div class="panel">
+    <h3>收尾时的清单：删了什么，谁删的，为什么</h3>
+    <!-- src for the table: DECISIONS.md D-cluster-3, D-cluster-10, D-cluster-13, D-cluster-14, D-cluster-17, D-cluster-18, D-lines-16, D-lines-17, D-lines-24, D-dedup-20, D-dedup-22, D-dedup-24, D-dedup-25, D-dedup-26, D-contract-13, D-contract-14, D-blender-13, D-report-3, D-report-4, D-lead-29; STATE.md 21:56, 22:02, 23:18 -->
+    <p>删掉的都是做这次工作的会话自己造出来的东西，每一样由造它的那个部分删，一条命令删一样，命令里写的是完整的名字，并在决定记录里各记一行。日志、测试项目、各次真实运行的目录和各部分的本地分支都没有删。</p>
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>哪个部分</th><th>删了什么</th><th>为什么</th></tr></thead>
+      <tbody>
+        <tr><td class="id">报告</td><td>帮手留下的源码副本 11 项，约 8 GB（做变异测试用的副本、草稿、导出、克隆）；一个没有进版本管理的测试文件副本；7 个临时工作目录</td><td>都是源码的副本，里面的提交都已经在分支里。删之前把其中 167 个小的证据文件另存了一份。</td></tr>
+        <tr><td class="id">报告</td><td>一个帮手的脚本自己删掉又重建它自己的临时副本，五次运行里都这样做了</td><td>这不合“删东西要一条一条写明名字”的规矩，是那个帮手自己报告的。删的只是脚本自己造的那一份副本，别的没有少；脚本当时改掉，五次运行的结果有效。</td></tr>
+        <tr><td class="id">选项和契约，作者的反馈</td><td>30 个临时目录；之后又有 4 份测试用的导出和副本，帮手的一个临时工作目录，4 份做变异和体积修正用的副本</td><td>读它们的运行都已经结束。</td></tr>
+        <tr><td class="id">跨单元去重，作业的次序</td><td>5 个临时工作目录和 2 个没有推送过的本地分支；帮手生成的随机目录树 196 MB；8 份工作目录的副本（每份约 60 MB）；另外 2 份临时副本；一次中断的测试留下的一个目录</td><td>变基、试合并和变异测试用过就不要了；提交都在分支里。</td></tr>
+        <tr><td class="id">行级覆盖</td><td>为各小步建的临时工作目录和其中几个的本地分支；帮手做比较和变异用的临时副本</td><td>各小步合并之后就不要了。</td></tr>
+        <tr><td class="id">Blender 的环境</td><td>单帧试渲染第一次尝试留下的输出目录</td><td>第二次尝试的输出代替了它。</td></tr>
+        <tr><td class="id">集群和真实运行</td><td>3 个建了没用过的运行目录（测试项目换了提交之后重建）；一个 2.1 MB 的临时目录；自己提交的节点作业：开头的 4 个，浏览器页面那次用完的 1 个，19:13 提交、一直没有开始的 1 个</td><td>都没有承载任何人的成果。</td></tr>
+        <tr><td class="id">负责合并的会话</td><td>试合并和跑测试用的 4 个临时工作目录（都没有推送过）；远端的 23 个临时分支；只为跑自动检查开的草稿拉取请求（关闭，不是删除）</td><td>分支和拉取请求只在过程中用（第 12 节）；提交都在本地留着。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">不是这次工作删的：另一个会话的搬迁删掉的那些旧目录，见第 8 节。肉眼一致那个部分和测试项目那个部分，在决定记录里没有找到收尾时的删除。</p>
+  </div>
+</section>
+
+<section id="incident">
+  <h2>8. 过程中出的事</h2>
+  <div class="panel">
+    <h3>第一件：几个工作会话同时中断</h3>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th></th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="id">发生了什么</td><td>开工约半小时后（2026-12-15，世界协调时 17:48 到 17:51<!-- src: DECISIONS.md D-lead-7 -->），七个帮手会话里有三个先后以“总线错误”退出。第四个运行在同一个已经被删掉的程序文件上，让它先把状态写下来，再重启。<!-- src: DECISIONS.md D-lead-7; STATE.md 17:51, 17:53 --></td></tr>
+        <tr><td class="id">原因</td><td>编码助手自己的自动更新在 17:47<!-- src: DECISIONS.md D-lead-7 --> 删掉了旧版本的程序文件，而这几个会话正从那个文件运行。最可能的触发点是在计算节点上新启动一个会话。<!-- src: DECISIONS.md D-cluster-9 --></td></tr>
+        <tr><td class="id">丢了什么</td><td>对话都保住了：每个会话按它的编号恢复，接着原来的对话做。丢的是当时正在跑的子任务和后台命令，由各自的负责人重新启动。磁盘上的东西没有丢；一个已经提交的渲染任务照常跑完。<!-- src: DECISIONS.md D-lead-7; logs/projects-report.md §7 --></td></tr>
+        <tr><td class="id">为了不再发生</td><td>在计算节点上启动的会话一律关掉自动更新。<!-- src: DECISIONS.md D-cluster-9 -->给这次工作的会话正在用的每个程序文件加了第二个名字（硬链接，不占空间）：以后清理旧版本时删掉的只是一个名字，不是正在运行的文件。工作结束后删掉那一个目录就撤销了。<!-- src: DECISIONS.md D-lead-8 -->不属于这次工作的另外两个会话有同样的风险，没有动它们。<!-- src: DECISIONS.md D-lead-7 -->撤销了没有：还没有。这次工作的会话还在运行，那些第二个名字还留着；最后一个会话结束之后删掉那一个目录。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div class="panel">
+    <h3>第二件：另一个会话的搬迁删掉了旧的工作目录</h3>
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th></th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="id">发生了什么</td><td>世界协调时 19:27 到 19:31<!-- src: STATE.md 19:32 -->，不属于这次工作的另一个会话正在把以前各轮工作的目录从主目录搬到共享存储。它已经把主目录里的总目录换成了指向共享存储的链接，而它的循环还在跑；19:27 的那一轮把已经搬过去的目录当成“还没搬的”，顺着旧路径改名、建链接、删除，删掉的正是共享存储上的那一份。受影响的是 12 个旧目录：11 个整个被删，1 个删了一半。这次工作自己的目录不在它的名单上，是完整的。<!-- src: DECISIONS.md D-lead-17 --></td></tr>
+        <tr><td class="id">怎么停下的</td><td>负责这次工作的会话在 19:29 把那套搬迁脚本的目录改了名，让它起不了新的脚本；逐条读过命令行之后，按进程号结束了正在删除和正在交换的那几个进程；然后把事实和做过的事告诉了那个会话和您。没有删任何链接，没有恢复任何东西：那是那个会话和您的事。名单上另有 44 个目录还没有轮到。<!-- src: DECISIONS.md D-lead-17 --></td></tr>
+        <tr><td class="id">这次工作丢了什么</td><td>三样放在那些旧目录里、而这次工作在用的东西：所有部分跑测试用的 Python 环境；浏览器页面用的无头浏览器和最初试渲染的工具；给页面截图用的工具。<!-- src: STATE.md 19:32; logs/projects-report.md §6 -->从 19:27 起每一步测试都失败，直到 19:35 新的环境建好。<!-- src: STATE.md 19:32, 19:35 -->在这几分钟里跑的测试结果不算数，丢弃了（一次 61 个失败，一次 37 个失败）；浏览器那边三个正在跑的批处理以 126 退出；一次在节点上跑到一半的整套测试被打断。<!-- src: logs/lines-report.md §8; logs/visual/B-report.md; logs/projects-report.md §6; STATE.md 19:32 -->当时在跑的两次真实运行和 Blender 的渲染没有受影响（一次真实运行 19:34 完成；另一次继续跑，后来被 21:58 的维护切断）：它们用的东西都在这次工作自己的目录里。<!-- src: STATE.md 19:34, 19:37; logs/blender-report.md §6 --></td></tr>
+        <tr><td class="id">恢复了什么，丢了什么</td><td>那个会话从当天 14:50 的每小时快照把 11 个目录恢复到了原来的路径，它的报告说每个文件都比过。剩下的 1 个（放着浏览器和最初渲染工具的那一个）不在任何快照里，丢了。<!-- src: STATE.md 19:34, 19:35, 19:41 -->这次工作用到的部分已经重建：测试用的 Python 建在工作目录里，44 个包的版本照着被删的那一份（清单是从主目录 07:30 的快照里读出来的）；浏览器环境重装之后，从干净的副本渲染出的两个文件和删除之前的摘要相同。<!-- src: DECISIONS.md D-cluster-15; logs/projects-report.md §6 --></td></tr>
+        <tr><td class="id">为了不再发生</td><td>这次工作要用的环境现在都在它自己的目录里，不指向外面。那个会话的脚本现在拒绝处理通向共享存储的主目录路径。<!-- src: STATE.md 19:41 --></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">数目按制止时列下的清单：12 个目录（11 个整个被删，1 个删了一半）。写这一页时在磁盘上核对过：其中 11 个现在是有内容的真实目录，剩下的那 1 个里只有一张说明。<!-- src: DECISIONS.md D-lead-17 (the list of names); the twelve paths listed on disk at 21:50 UTC --></p>
+  </div>
+  <div class="panel">
+    <h3>另外几件小事</h3>
+    <ul class="plain">
+      <li><b>把测试步骤送到计算节点的脚本有一处缺陷，有些测试步骤被拒绝，或者一直排着队。</b>所有节点池都排满时，脚本不选任何一个池，而是把这一步当成一个单独的作业交出去；队列对每个用户的限额就拒绝它，或者让它排到第二天。大约从 20:42 起、21:19 起又一次，好几个部分的测试步骤碰到；21:31 改掉（这样的一步改为排进队最短的池）。负责的会话起先告诉三个会话原因是调用方的一个设置，那是猜的，错了，之后更正。<!-- src: DECISIONS.md D-cluster-16; logs/cluster-report.md §1 --></li>
+      <li><b>浏览器页面那次运行所在的节点，在运行结束 3 分 12 秒之后不再应答。</b>后来知道它是这一轮维护里的第一台。运行的结果是完整的，事后从共享存储读回；第一次外部复核的渲染跟着丢了，重新做了一次。<!-- src: logs/cluster-report.md §5.2, §6 --></li>
+      <li><b>改脚本改在了正在用的文件上。</b>把“在计算节点上跑命令”的两个脚本原地改写时，有五个正在运行的调用以语法错误结束，返回了假的失败码；它们自己的命令其实已经跑完。受影响的测试重跑了，结果相同。之后改这些脚本都先写在旁边，再整个换进去。<!-- src: logs/cluster-report.md §1, "Slips of mine"; §2 --></li>
+      <li><b>主分支对照的第一次启动作废了。</b>主机会话启动时读到了这台机器上别的工作留下的笔记，对照就不干净了。一分钟后停掉，什么都还没写；关掉那项功能后重新启动，算数的是第二次。<!-- src: logs/cluster-report.md §3 --></li>
+      <li><b>一个词掉在两个部分之间。</b>“在上限之内”这个结果，一个部分带了一半，另一个部分的那一半一直没有提交，合并之后的分支上肉眼一致的作业交付不了，而测试是绿的。合并之后的专门评审把它运行出来了：19:58 报给负责合并的会话，约 20:03 改掉（第 9 节）。<!-- src: STATE.md 20:05; logs/integration-review-1.md I-1 --></li>
+      <li><b>合并之后有三个测试是红的</b>，都在给模型读的文字上：一个部分自己跑测试用的模块名单是在另一个部分的测试加进来之前列的，漏了两个模块（第 2 节“各部分的状态”）。<!-- src: STATE.md 19:41, 19:43; logs/lines-report.md §8 --></li>
+      <li><b>一次在节点上的测试调用什么都没有跑</b>：文件名的通配符在错的目录里展开了。当时就发现了，重跑。<!-- src: STATE.md 19:26 --></li>
+      <li><b>Blender 第一次运行因为内存不够被调度系统终止</b>（21:43:41）：三个作者在两分钟之内各自开始了一次渲染，而作业的内存只够一次。十分钟之后（21:53）读调度系统的记录才发现（第 3 节）。<!-- src: DECISIONS.md D-lead-26, D-blender-20 --></li>
+      <li><b>机房的维护</b>（21:58）：全部 CPU 计算节点被收回，这次工作在节点上的作业都被取消，事先没有通知；22:58:58 作业又开始运行（第 3 节）。<!-- src: DECISIONS.md D-lead-27; STATE.md 23:02 --></li>
+      <li><b>负责合并的会话在分支定稿前的那一轮节点测试没有跑成</b>：21:53 交给节点，21:58 和节点上的其他作业一起被取消，一个测试都没跑。节点回来之后，同一份名单在最终提交上跑了（第 12 节）。<!-- src: STATE.md 21:56, 22:00, 23:18 --></li>
+      <li><b>几条消息上手写的时间比时钟快</b>：负责合并的会话的一条写的是 21:49，时钟是 21:47；负责集群的会话有两条也快了大约两分钟，它自己更正了；选项那个部分有一条快了一分钟。这一页上的时间取自记录和命令的输出，不取自消息的抬头。<!-- src: STATE.md 21:49 entry (the size fault), 23:10; logs/contract-report.md §7.5 --></li>
+    </ul>
+  </div>
+</section>
+
+<section id="reviews">
+  <h2>9. 评审发现了什么</h2>
+  <p>工作分成九个部分（六个改代码；三个不改：集群和真实运行，测试项目，Blender 的环境），由七个会话并行做。改代码的六个部分各有测试。其中五个部分各有专门的挑错评审，由没写这段代码的会话做（有的是在这个部分的第一部分合并之后做的，修正随后合并）：只找问题，不改代码；发现要用脚本运行出来，或者写明只是读代码得出的。给作者的说明和取舍那一部分没有单独的评审。合并之后又对合并的结果做了一次，一共两轮，它也读了那一部分的文字和取舍的代码。下面是它们找到的要紧的东西、是怎么证明的、怎么处理的。<!-- src: BRIEF.md §4; final-page/check-A.md items 5, 14 --></p>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c4">
+      <thead><tr><th>评审</th><th>发现</th><th>怎么证明的</th><th>怎么处理的</th></tr></thead>
+      <tbody>
+        <tr><td class="id">肉眼一致，第一次<!-- src: logs/visual/R1-report.md; logs/visual-report.md §7 --></td><td><b>候选可以带着另一个成片通过。</b>在编码脚本旁边多放一个原版没有的模块，多放几张符合文件名模式的图片，在第一张之前多放一张，或者把这一步的目录换成一个链接：“原版的编码步骤”就不再是原版的。</td><td>在计算节点上运行：成片是原版的负片，结果仍是“在上限之内”。</td><td>改了：编码步骤改在验证器自己搭的目录里跑。四种攻击留作测试，现在都必须判为“不同”。<!-- src: DECISIONS.md D-visual-10 --></td></tr>
+        <tr><td class="id">同上</td><td><b>验证器自己打包失败，被说成候选“不同”</b>，冻结时被说成原版的图片“读不了”。</td><td>运行。</td><td>改了：这类失败在比较时记为“没有比较”，在冻结时记为“没查出来”。<!-- src: DECISIONS.md D-visual-11 --></td></tr>
+        <tr><td class="id">同上</td><td><b>“差得远的像素”按通道分别数</b>：1.46% 的像素差得远，读数却是 0.49。<!-- src: logs/visual-report.md §7, R1 row 6 --></td><td>运行。</td><td>改了：按像素数。<!-- src: DECISIONS.md D-visual-13 --></td></tr>
+        <tr><td class="id">同上</td><td><b>上限管的是编码步骤读入的图片，不管这一步之后做什么。</b>编码步骤如果不只是编码（例子：带一个整体归一化的滤镜），图片上在上限之内的差异到了成片上会变大。</td><td>运行（评审自己造的例子）。</td><td>没有改，写成一条限制（第 10 节）。核对脚本加 <code>--encode</code> 可以对一个具体项目看它的编码器把已知的改动变成多少。<!-- src: DECISIONS.md D-visual-12 --></td></tr>
+        <tr><td class="id">同上</td><td><b>上限被原版自身的差异放宽时没有封顶。</b></td><td>按作业自己的算法推出来的，没有跑作业。</td><td>没有改，结果里写明放宽了多少；要不要封顶留给您（第 11 节）。<!-- src: DECISIONS.md D-visual-15 --></td></tr>
+        <tr><td class="id">肉眼一致，第二次（看修正）<!-- src: logs/visual/R2-report.md; logs/visual-report.md §7 --></td><td>没有找到能让错的成片通过的办法。找到的是：候选在渲染结束时把图片目录的权限关掉，“不同”就变成了“没有比较”。</td><td>运行。</td><td>改了，在这个部分最后的交付里，21:55 已合并：渲染自己关掉的目录，里面的文件算没有交出来。<!-- src: DECISIONS.md D-visual-17; STATE.md 21:55 --></td></tr>
+        <tr><td class="id">同上</td><td><b>验证器搭的目录会把一些老实的原版封存成逐帧相同</b>：图片是经过链接读的；编码步骤检查一个它从不打开的文件；编码步骤往渲染建的另一个目录里多写一个文件；编码步骤留下一个只读目录。</td><td>运行。另试了七种写法（文件名通配、从 1 开始编号、项目里的滤镜脚本、先进入子目录、Python 包一层、成片旁边写日志、四个线程），都保持肉眼一致。</td><td>最后一种改了（在这个部分最后的交付里，21:55 合并）；其余写成限制：它们是往严的方向错，放宽这个目录就把候选钻的那个空子还回去了。<!-- src: DECISIONS.md D-visual-18; logs/visual-report.md §8 --></td></tr>
+        <tr><td class="id">同上</td><td>两处主分支原有的规则（第 6 节第 5、6 条）；一处只是读出来的：“图片相同而成片不同”的检查只拿后面的渲染和第一次比。</td><td>一处运行，两处只读了代码。</td><td>主分支的两处只报告；后一处写成限制。</td></tr>
+        <tr><td class="id">行级覆盖，第一次<!-- src: logs/lines-report.md §4 --></td><td>5 处阻塞，8 处重要，9 处小问题。最重的：模板的一行在一份实例里运行过，却被说成没运行；Clang 的计数从错的目录里读，点了一个运行过的函数的名；计数被放到另一个同名文件上。</td><td>最重的三处用真实的编译器复现。</td><td>阻塞的和重要的全部改了，每一处有一个测试。原则没有变：不知道的时候不说，绝不把运行过的函数或行说成没运行。</td></tr>
+        <tr><td class="id">行级覆盖，第二次<!-- src: logs/lines-report.md §4; the review file itself (its counts line) --></td><td>4 处阻塞，11 处重要，11 处小问题。阻塞里有两处是渲染可以逃出沙箱的路：给“按完整路径调用的编译器”放的包装原先放在渲染能写的目录里，渲染的一步可以在那里放一个链接，读到沙箱藏起来的文件；另一处是在沙箱之外询问项目自己的程序“你是什么编译器”。</td><td>用真实的沙箱程序复现。</td><td>改了：包装放到渲染的任何一步都写不到的地方，沙箱不挂载链接；询问改在沙箱里做。测试里有一个从沙箱里面试图替换包装的。没有关上的一处：不加载启动文件的 Python 进程（第 2 节 C）。</td></tr>
+        <tr><td class="id">跨单元共用段落<!-- src: logs/dedup-review-1.md, Counts; logs/dedup-report.md, Review --></td><td>2 处会让真实的作业出错或卡住，11 处应该改，9 处小问题。最重的：因为所有者的限额而提前结算的作业，再继续跑时会反复请求一次不被允许的调用，交付不了。别的例子：交付前的比较把一个单元后来的改动算到一组头上；搬进共用文件的数据表被当成“塞进来的数据”拒绝；结算之后没有一个单元被告知共用文件。</td><td>最重的两处在仓库自带例子的真实产物作业上复现，作者由脚本扮演。</td><td>上面几处都改了；找重复那部分的发现（超过上限的一对文件不成组，新文件可能得到一个会被单独编译的后缀，字符串里的注释符号，许可声明）另一个提交改了。有意没改的见第 2 节 D。</td></tr>
+        <tr><td class="id">报告<!-- src: logs/report-review-1.md, In short; logs/report-review-triage.md --></td><td><b>作业开始时设了“发布报告”的，交付时会把带画面的报告自动发到公开仓库</b>，事先没有任何地方告诉所有者。另有一批较小的：图片的副本里还能夹带文字；一个指向自己的链接会让整份报告生成失败；“文件数”一栏显示的是被截断后的个数；85 条规则里有 17 条没有测试守着。</td><td>在提交的副本上用脚本运行。它也写了没找到问题的地方：造了 30,000 条乱七八糟的记录，没有一条能让交付本身失败。</td><td>第一处按“公开发布的不带画面”改了（第 5、11 节）。其余的逐条核对过、认定成立；改了的都已合并，没改的列在第 2 节 F 的“这个部分交付时留下的”里。<!-- src: logs/report-review-triage.md section D --></td></tr>
+        <tr><td class="id">选项和封存<!-- src: logs/contract-report.md §6 --></td><td>13 处，没有一处无条件挡住交付（第 2 节 A）。</td><td>用脚本运行。</td><td>修正已合并（<code>d00c40c3</code>，20:42）。<!-- src: STATE.md 20:42 --></td></tr>
+        <tr><td class="id">Blender 的测试项目<!-- src: logs/blender-report.md §7 --></td><td>不涉及 nanolize 的代码。评审的第一稿说编码步骤没问题；它写完之前，实际运行显示编码步骤不可重复，第二稿改了说法。另外指出“每次都是同样的字节”当时只靠一张图片、一个进程、一台节点。</td><td>只读，不运行；主要的发现由负责的会话在源码里核对。</td><td>补了比较：24 帧和 48 帧（四个进程一起渲染），以及一帧在两台节点之间。脚本的四处限制写进说明。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h3>合并之后的整体，另外读了两轮</h3>
+    <p><b>为什么做。</b>每个部分的测试只管自己那一块，各部分的评审也只读自己那一块。几个部分合到一起之后，它们相接的地方没有人读过。所以合并之后，由一个没写这些代码的会话带着评审专门读合并的结果：第一轮三个评审读提交 <code>78c5233d</code> 的固定副本（21 处发现），第二轮两个评审读到 <code>fb6cf33c</code> 为止新合并的部分（14 处）。每一处先由带队的会话对着代码核对过才记下来；修正提交之后，再用评审自己的脚本在修正的提交上跑一遍，并在原来的提交上确认问题还在。<!-- src: logs/integration-review-1.md, head, Status (21:02), "Who read what", "Assigned to / state" --></p>
+    <p><b>它找到了所有测试都没找到的一处。</b>肉眼一致的作业，交付的代码如果是“在上限之内”通过的（这正是这一档存在的目的），作业的次序里有一处不认识这个结果，把它读成“没比较”，要求再比一次，然后停下；继续一次，再停一次。永远交付不了。整套测试是绿的，因为测试里用的作业模型把读取比较结果的那个函数换成了自己的。这个词其实写在一个部分还没提交的工作目录里，另一个部分只带了一半。三个评审各自独立地运行出来；负责合并的会话约五分钟后改掉（提交 <code>0c628d63</code>），加了两个没有这个词就失败的测试；之后从外面核对：在改过的提交上交付完成、继续两次之后也完成，在原来的提交上仍然停下。<!-- src: logs/integration-review-1.md I-1 (sent 19:58, fixed about 20:03; checked 20:20) --></p>
+    <h4>全部 36 处，在最终提交 <code>617ed920</code> 上的状态（评审记录写于 22:02）</h4>
+    <p class="sub">36 处里，35 处是两轮评审读出来的，1 处是真实运行碰出来的（Blender 第一次）。按状态分三类：改了、在最终提交上运行核对过的 22 处（下表 A1），改了、只读过代码的 9 处（A2），写明不改的 5 处（D；另有几处已改的留下一部分没改，也列在 D 里）。没有哪一处的修正留在最终提交之外。另有一处缺陷也是真实运行发现、评审没有发现的：产物作业的体积数字（第 3 节）。<!-- src: logs/integration-review-1.md, "The three lists, on the cut" (22:02) --></p>
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>状态</th><th>哪些</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="id">A1. 已经改掉，在最终提交里，并在最终提交上运行核对过（22 处）<!-- I-1, 2, 3, 4 (a), 4 (b), 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 19, 21, 23, 25, 27, 31, 34 --></td><td>
+          肉眼一致的作业“在上限之内”通过时交付不了。<br>
+          肉眼一致的作者读到的关于“没运行的代码”的说明还是主分支的旧话。<br>
+          报告里的画面只是最后一次比较的。<br>
+          声明了小命令的作业会停在交付之前：小命令在整片阶段留下的东西上超限时作业停住；抽帧小命令量到的“闪烁”不是闪烁（现在照量、不约束），修复时也告诉作者哪个量是不约束的。<br>
+          没有结束的计数步骤每次继续都重来，没有上限。<br>
+          成片命令声明在小命令之前时，作者拿到的“可以重放的步骤”是错的。<br>
+          几条命令里有一条没数出来时，提示不说漏了哪条。<br>
+          合并相同文件之后，经副本运行过的代码被说成没运行。<br>
+          封存为逐帧相同时，原因里不写是哪条命令、哪个输出。<br>
+          带计数的渲染被命令自己的时限截断，报出来的却是另一个时限。<br>
+          结果的第一行不说读数最高的是哪条命令、上限是不是放宽过的（结果和第一行运行过；报告页读过）。<br>
+          量图片或重新编码时机器自己出错，那句错误没有留下。<br>
+          候选缺图片时仍然多跑一次编码，可能把候选的错盖成“机器的错”。<br>
+          作者读到的几个字段名，给作者的那条命令并不打印。<br>
+          修复时不告诉作者图片为什么没量出来。<br>
+          三处小的（读原版提交超时没接住；修复时把提示算了两遍；计数用的编译器名单取错了命令），以及证据目录在比较发出之前就被清空。<br>
+          因为时间不够跳过计数步骤时不留记录。<br>
+          只在成片上才显出问题的一组重复段落，会连带它各单元自己的精简一起丢掉。<br>
+          “图片相同而成片不同”只拿后面的渲染和第一次比。<br>
+          放着共用文件的那个单元的作者被告知“没运行”，其实那些代码为别的单元运行过。<br>
+          因为去重那一层自己的放回，单元在报告里被显示成“已放回”。<br>
+          一组重复段落的作者调用也被塞了“没运行”的提示。
+        </td><td>评审方在最终提交的一份副本上把自己的全部脚本跑了一遍（22:00 到 22:01，35 秒的小进程）：每一行都通过；“抽帧小命令的闪烁”里差异慢慢摆动的那种情况也跑过，每一项都成立。这不是测试集，也不是渲染。</td></tr>
+        <tr><td class="id">A2. 已经改掉，在最终提交里，修正只读过代码、没有运行（9 处）<!-- I-9, 13, 18, 24, 26, 28, 30 (the encoder's time), 32, 33 --></td><td>
+          “留下最省代码的改动”只在一处适用，而文字说得像处处适用（改了文字，次序没改，见 D）。<br>
+          没有一个测试冻结、比较或交付过带小命令或两条命令的肉眼一致作业（加了测试）。<br>
+          技能里教主机算时间的那一句还是旧算法。<br>
+          带画面的报告站点自称可以公开。<br>
+          作者读到的“差得远的像素”被说成“最大那个通道的份额”。<br>
+          编码步骤的目录里放的是树里文件的另一个名字，原地改写会写进树里（只改了说明，行为没改，见 D）。<br>
+          编码步骤的时间上限的一处。<br>
+          报告对“被放回的组”和对一组的 token 的两处说法不对。
+        </td><td>这九处是文字，或者要真实渲染才能跑的测试；评审方读了修正的提交，没有运行脚本核对。</td></tr>
+        <tr><td class="id">B. 改了，但修正不在这次交付里</td><td>没有。</td><td>21:40 时还在这一格的两批（肉眼一致最后的交付，作业次序的修正）21:55 都合并了。</td></tr>
+        <tr><td class="id">C. 改了但没有核对</td><td>评审的 36 处里没有。</td><td>不是评审的发现、评审方读过提交但没有对它运行任何东西的：产物作业的体积数字（第 3 节）。另外没有由评审方运行的：报告复制图片时的检查，<code>no_trace</code> 那句话的措辞，两个测试的修正。</td></tr>
+        <tr><td class="id">D. 不改，写明（5 处，以及已改的几处里留下的部分）<!-- I-36; I-19 (reverted_files), I-20, I-22, I-29, I-30 (rest), I-35; left of fixed ones: I-12 run page, I-18 two clauses, I-31 after the settle, I-9, I-23 --></td><td>
+          <b>一层的几个作者同时写（这几次运行里一次三个），每个都被告知改之前先构建、渲染一遍；没有任何地方数这些渲染占的内存，主机申请作业时只按作业自己的渲染、一次一个来算。</b>这一处不是评审读出来的，是 Blender 第一次碰出来的：它因此没有交付（第 3 节）。<br>
+          一个留下的单元，在报告里可能显示“放回过 1 个文件”（这个数的含义是主分支的测试固定的）。<br>
+          作业估计一次比较要多久，用的是最近一次的用时。<br>
+          “差得远的像素”的数法改了而上限的版本号没改：现在不关系到任何记录（唯一在旧数法上跑过的 Blender 第一次没有留下读数）。<br>
+          候选的图片在核对尺寸之前就被打包。<br>
+          编码目录那一组里其余三处小的。<br>
+          编码步骤的目录里放的是树里文件的另一个名字：一个原地改写它读过的文件的步骤，会写进树里的那个文件（行为没改，只改了说明）。<br>
+          技能里的渲染次数和事件表不知道去重这一步（技能文件已经是 24,000 字节上限里的 23,999）。<br>
+          已改的几处里留下的：运行页不写读数最高的命令和放宽的上限；技能里有两句放不下；结算之后的一种放回仍会让单元显示“放回过”；“留下最省代码的改动”仍只在一处适用；只在成片的尺寸上才显出问题的一组重复段落直接放回、不修。
+        </td><td>都在第 10 节的限制里，或者在各部分自己的报告里。</td></tr>
+        <tr><td class="id">没有在真实运行里见到的</td><td>“抽帧小命令的闪烁”在真实图片上；一次“在上限之内”的交付；nanolize 之外对 Blender 交付的判定；重复段落那一层之后马上在交付的尺寸上做的比较（唯一交付的那次作业用的是这处修正之前的代码）。</td><td>两次 Blender 运行都在作者交回结果之前结束：第一次因为内存，正式的一次因为 21:58 的维护；最终提交上新开的一次正在进行（第 3 节）。</td></tr>
+        <tr><td class="id">没人管的</td><td>没有：每一处都有一个提交，或者一句写明的话。</td><td></td></tr>
+      </tbody>
+    </table></div>
+    <h4>评审走过一遍、认为成立的</h4>
+    <p class="sub">下面是评审自己列的，带队的会话没有逐行再核对。<!-- src: logs/integration-review-1.md, "What the reviewers walked through and found to hold", both rounds --></p>
+    <ul class="plain">
+      <li>没有找到任何办法让候选违背封存的契约通过或交付。“在上限之内”要求：每个成片和原版不同的输出，都有一个量出来的、在上限之内的结论，不缺图片，而且成片就是用候选自己的图片重新编出来的；没有结论的输出是“没有比较”；交付只读封存的那一档下的记录。</li>
+      <li>验收方式对一个作业只定一次、只封存一份；继续运行之后，每个读它的地方都从封存的契约里读。主分支冻结的作业不会被这份代码接着跑。</li>
+      <li>每条命令各自在一份新的导出里渲染、记录、规划、打包；编码步骤、它的其他输入、图片包、上限、原版自身的读数都按命令、按输出分开存，比较时每条命令只对自己的。小命令的成片由小命令自己记录下来的编码步骤重新编来守住。</li>
+      <li>工作进程死在封存之前、封存前后之间、候选的渲染和重新编码之间、或者一层取舍的中间：这一步整个重来，半步的东西不会被读回来。</li>
+      <li>带计数的渲染失败、超时或者没留下计数，不会停下任何东西，也碰不到任何候选。编码步骤在冻结时失败，就封存为逐帧相同并写明原因；在比较时失败，就是候选的“不同”并带原因。</li>
+      <li>要求逐帧相同的作业，或者退回逐帧相同的作业，比较时不运行任何肉眼一致的机制。逐帧相同那条路和主分支一样。</li>
+      <li>肉眼一致的结论里各个名字，写的一处和读的七处一致；证据目录和文件的名字一致。</li>
+      <li>第二轮：给发布用的副本里没有图片、没有这台机器上的路径、没有摘要；换一种写法也绕不过发布工具的拒绝。</li>
+      <li>第二轮：“什么都没说”不会变成“通过”：带错误的结论不算量过。</li>
+      <li>第二轮：编码用的目录里只有计划里的图片和输入、这一步的目录和输出的目录，每条命令的每次渲染各建一个新的：两个候选之间、两条命令之间不留东西。</li>
+      <li>第二轮：逐帧相同和容差的作业不受后来的提交影响；关于行的那段共用说明在两套说明里都有，没有空着的槽位；覆盖率的沙箱规则成立。</li>
+      <li>第二轮：去重那一步在每种状态下都只有一个下一步，每一步之前换新会话也一样；时间在这一层里用完的作业，把那一组没验证的改动放回去并写明；计数步骤排在合并副本和去重之前。</li>
+      <li>第二轮：一组的作者调用的保存规则、拒绝别的单元改共用文件、记录文件的形状，写的一方和读的一方一致。</li>
+    </ul>
+    <h4>这次评审里没有任何人看的</h4>
+    <!-- src: logs/integration-review-1.md, "Not looked at by anyone in this review" -->
+    <ul class="plain">
+      <li><b>五个量本身算得对不对。</b>没有评审为找错读过那段代码。只有一个在 nanolize 之外的自测：在 24 张真实图片上造四种已知的差异，用不含 nanolize 代码的精确算术另算一遍。整数级的差异和“差得远的像素”的份额，两边到四位一致；稀疏的差异上（一帧里百分之一的像素亮十级），nanolize 读到 0.4047，精确算术是 0.3906：缩放程序把每一块的平均值按 16 位取整。相差 0.014 级，不到一个上限的 1%；读数大约准到这个程度。</li>
+      <li>覆盖率计数的两个模块的内部；远程执行；报告页和运行页的脚本；取值范围里的隐藏取值；容差那一档自己的路径；上面点到的几行之外给主机读的文字。</li>
+      <li><code>fb6cf33c</code> 之后的每一个提交（之后的修正是逐个核对的，见上表）。第二轮没有看的：找重复段落的程序本身，真实作业上的真实工具，任何需要编码器、沙箱或渲染的东西，<code>job_tools/deliver.py</code>。例外只有一例：从外面造了一对图片，两种数法应当读出 4.8828% 和 8.1380%，两个提交的运行环境分别读到 4.8829% 和 8.1381%；一例，不证明整条链。</li>
+      <li>评审没有跑任何渲染、构建或编码：“运行”指的是在小输入上运行固定副本里点到名的函数。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="limits">
+  <h2>10. 肉眼一致这一档的已知限制</h2>
+  <p>下面这些是有意留着、或者这一版做不到的。它们大多是“往严的方向错”：该按肉眼一致做的项目被按逐帧相同做，而不是相反。<!-- src: logs/visual-report.md §8; DECISIONS.md D-visual-12, D-visual-14, D-visual-15, D-visual-18, D-lead-19 --></p>
+  <div class="panel">
+    <ul class="plain">
+      <li><b>只对一种项目生效。</b>帧要以图片文件的形式、由记录得到的一步读入编码器。经管道传画面的、编码器在渲染器里面的、用浏览器自己录制的，都按逐帧相同做。声明了取值范围（隐藏取值）的作业这一版也按逐帧相同做。</li>
+      <li><b>一个作业只有一档。</b>有一个输出按图片守不住，整个作业就按逐帧相同做。</li>
+      <li><b>上限管的是图片，不是成片。</b>编码步骤如果不只是“局部地”编码（做整体归一化、稳定、调色），图片上在上限之内的差异到了成片上可以变大。对一个具体项目，<code>scripts/product_bounds_check.py --encode</code> 能给出它的编码器把已知的改动变成多少。</li>
+      <li><b>上限被放宽时没有封顶。</b>原版自己几次渲染差得远，上限就宽（原版自身读数的 1.5 倍），而且整部成片用同一个数。结果里写明哪个上限被放宽了、固定值是多少、原版自身是多少。</li>
+      <li><b>验证器搭的目录只放编码步骤读过的东西。</b>原版的编码步骤如果还需要别的（只检查不打开的文件，必须没有别的东西的目录列表，链接后面的图片，要往渲染建的另一个目录里写东西），就被封存为逐帧相同。</li>
+      <li><b>偶尔才不可重复的编码器查不出来。</b>不可重复的次数少于大约每十二次编码一次的编码器，能通过冻结的检查，之后会偶尔拒绝一个老实的候选。<!-- src: DECISIONS.md D-visual-14 --></li>
+      <li><b>“图片相同而成片不同”的检查只拿后面的渲染和第一次比</b>（读代码得出的，没有造出例子）。</li>
+      <li><b>声音按逐位相同。</b>原版两次渲染之间不只是画面不同的，按逐帧相同做。</li>
+      <li><b>上限没有经过人眼。</b>它是在两个项目的图片上量出来核对的，没有人看着成片校准过。</li>
+      <li><b>多出来的开销。</b>每次比较在渲染之外要打包并量每一张图片，再跑一次编码步骤；冻结时每次渲染跑两次编码步骤。</li>
+      <li><b>“留下最省代码的改动”这条取舍只在作业的一处适用。</b>同一层、同一批里的几个单元合起来超限时，按“省得多、用得少”取舍。层与层之间、一层里分出的各批之间，上限归先到的：后来的单元放不下时被修两次，再不行就放回去，不管它省多少。作者读到的文字和手册会写明这一点。<!-- src: logs/integration-review-1.md I-9; DECISIONS.md D-lead-21 --></li>
+      <li><b>作业估计一次比较要多久，用的是最近一次比较的用时。</b>成片和原版逐字节相同的比较不做任何肉眼一致的工作，用时很短；在它之后，作业可能开始一次剩余时间装不下的比较，“时间不够时按时交付最后一个通过的候选”就守不住。肉眼一致多出来的工作和一次渲染相比只有几秒，所以没有改。<!-- src: logs/integration-review-1.md I-20; DECISIONS.md D-lead-22 --></li>
+      <li><b>“差得远的像素”的数法改过，上限的版本号没改。</b>较早的提交对每个颜色通道分别数“和原版差 8 级以上的像素占多少”，取最多的那个通道；现在的代码是任何一个通道差得远就算这个像素差得远，读数相同或更大，最多三倍。两者都叫第 1 版上限，因为旧数法从没有发布过。这一处现在不关系到任何记录：唯一在旧数法的提交上跑过的是 Blender 第一次，它仅有的两次比较都是逐字节相同，不量任何东西，没有留下读数；它也不再继续。<!-- src: logs/blender-judge-report.md §4.3; DECISIONS.md D-lead-23, D-lead-26; final-page/check-B.md item 7 (run 1's own record) --></li>
+      <li><b>肉眼一致的上限还没有在真实作业里用到过。</b>交付过的两次肉眼一致作业（最终提交上的小图片项目，两个代理各主持一次），交付和原版每一张图片都相同。“在上限之内、但不相同”的交付，只在测试和评审的脚本里出现过。<!-- src: logs/cluster-report.md §7.1; logs/integration-review-1.md, "Not shown on a real run" --></li>
+      <li><b>声明了两条命令时，结果的第一行不写验证的尺寸</b>，只写条数（第 4 节 C，第 5 节）。<!-- src: src/nanolize/product_result.py, _verified, read at 617ed920 --></li>
+      <li><b>编码步骤的目录里，文件是树里文件的另一个名字。</b>一个原地改写它读过的文件的编码步骤，会写进树里的那个文件。两种后果都往严的方向：作业按逐帧相同做，或者候选被拒绝。行为没改，只改了说明。<!-- src: logs/integration-review-1.md I-28 --></li>
+      <li><b>抽帧的小命令不受“闪烁”约束</b>（第 5 节）。给作者自查用的那条量图片的命令仍然按闪烁判小命令：往严的方向错。<!-- src: STATE.md 21:07 --></li>
+      <li><b>候选的图片在核对尺寸之前就被打包</b>；编码目录还有三处小的没有改，写在那个部分的报告里。<!-- src: logs/integration-review-1.md, list D (I-29, I-30) --></li>
+      <li><b>报告里一个留下的单元可能显示“放回过 1 个文件”。</b>单元的状态本身是对的（按交付的字节读的）。<!-- src: logs/integration-review-1.md I-19, I-31; STATE.md 21:37 --></li>
+      <li><b>几个作者可以同时渲染，没有任何地方限制同时有几个渲染、或者数它们占的内存。</b>一层的作者同时写（这几次运行里一次三个），每个都被告知改之前先构建、渲染一遍；主机申请作业时只按作业自己的渲染、一次一个来算。Blender 第一次就是这样结束的：三个作者在两分钟之内各自开始了一次渲染，一次的峰值约 23.5 GiB，三次约要 70 GiB，作业申请的是 54,400 MB（53.1 GiB）；作业被终止，没有交付（第 3 节）。这一版不改，写明。<!-- src: logs/integration-review-1.md I-36; STATE.md 21:56; DECISIONS.md D-lead-26 --></li>
+      <li><b>运行页不写读数最高的是哪条命令、上限是不是放宽过的</b>；报告页写。<!-- src: STATE.md 21:37 --></li>
+      <li><b>技能里教主机估时间的那一段不知道去重这一步</b>，也有两句放不下：技能文件已经是 24,000 字节上限里的 23,999。<!-- src: logs/integration-review-1.md I-18, I-35; STATE.md 21:16 --></li>
+      <li><b>证据图片只增不减。</b>每次比较都留下它最差的几帧（每个输出最多三帧，每帧三张图），这一版不清理：作业的私有状态随比较的次数变大。<!-- src: DECISIONS.md D-lead-19 --></li>
+    </ul>
+  </div>
+</section>
+
+<section id="open">
+  <h2>11. 留给您定的</h2>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>事项</th><th>现在的做法</th><th>您可以定的</th></tr></thead>
+      <tbody>
+        <tr><td class="id">合并</td><td>PR #110 没有合并。</td><td>合并由您决定。</td></tr>
+        <tr><td class="id">公开发布的报告能不能带成片的画面<!-- D-lead-16 --></td><td>不能：画面只在本机的报告和运行页里，发布出去的那一份写明画面被留下了。</td><td>要不要加一个开关，让所有者明确允许把画面一起发布。</td></tr>
+        <tr><td class="id">上限放宽要不要封顶<!-- D-visual-15 --></td><td>不封顶；结果里写明放宽了多少。</td><td>要不要定一个顶（比如固定上限的若干倍），超过时作业直接说“原版自己在肉眼上就不可重复”。</td></tr>
+        <tr><td class="id">主分支原有的几处缺陷（第 6 节）</td><td>只报告，没有改。</td><td>改不改，哪些改。前四处各有具体的建议。</td></tr>
+        <tr><td class="id">那部影片的整片</td><td>没有跑：公开的代码只有在苹果电脑上才能完整构建。</td><td>要不要在一台苹果电脑上跑一次。</td></tr>
+        <tr><td class="id">被另一个会话的搬迁删掉、没能恢复的那个旧目录（第 8 节）</td><td>这次工作用到的部分已经在自己的目录里重建。别的没有动。</td><td>其余的善后由您和那个会话定。</td></tr>
+        <tr><td class="id">一个产物作业里，几个作者同时渲染</td><td>不限制，也不看这要多少内存。Blender 第一次运行就是这样被终止的（评审的 I-36，写明不改）。</td><td>要不要限制同时渲染的个数，或者让作业看一下内存。<!-- src: logs/integration-review-1.md I-36; DECISIONS.md D-lead-26 --></td></tr>
+        <tr><td class="id">结果里的体积数字</td><td>给的是渲染需要的全部代码。在浏览器页面那样的项目上，原样留下的第三方库占了绝大部分（99.59%），作者能改的两个文件其实是 91.6%。</td><td>要不要在结果里另给一个“作者能改的文件”的数。<!-- src: DECISIONS.md D-contract-15; logs/size-fault/finding.md §4 --></td></tr>
+        <tr><td class="id">程序写成绝对路径的命令</td><td>这样的命令让作业导不出可移植的验证包；产物模式的技能没有明说（第 6 节第 7 条）。</td><td>要不要在产物模式的技能里加这一句。<!-- src: logs/cluster-report.md §7.3 --></td></tr>
+        <tr><td class="id">磁盘上留着的东西</td><td>各部分的工作目录、各次真实运行的目录、日志和测试项目都还在；只删了源码的临时副本（第 7 节最后的表）。</td><td>留着还是删掉。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="delivery">
+  <h2>12. 分支、PR 和这个页面</h2>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c2">
+      <thead><tr><th></th><th></th></tr></thead>
+      <tbody>
+        <tr><td class="id">分支</td><td><code>claude/product-mode-next</code>，从主分支 <code>903de3b5</code> 分出。最后一个提交：<code>617ed920</code>（22:00:26 推送）。<!-- src: STATE.md 22:00 --></td></tr>
+        <tr><td class="id">拉取请求</td><td>私有仓库的 PR #110，需要权限才能打开。状态：已标成可以评审，说明重写过。没有合并；合并由您决定。</td></tr>
+        <tr><td class="id">自动检查</td><td>只为跑自动检查开的草稿拉取请求里，提交 <code>58c63f14</code> 上的一整轮已经结束：四个测试失败，都是已知的，四个的修正 21:55 时都已在分支里。<!-- src: STATE.md 21:42, 21:55 --><br><b>最终提交 <code>617ed920</code> 上的一轮全部通过</b>（23:04:42 结束；它不用被收回的那些计算节点）：12 个测试任务（Python 3.11 和 3.13，各分 6 片）和打包的任务。每个 Python 版本 11,234 个测试（六片是 1,925、1,907、1,872、1,933、1,896、1,701）；跳过的在 3.11 上 105 个，在 3.13 上 107 个（原因是从这一轮的日志里数的。每个版本：53 个是在别的环境里录下的对照结果，29 个要自动检查的机器不提供的沙箱和系统能力，9 个要真的 Codex 沙箱，8 个要 JavaScript 的测试工具，2 个要 Clang，2 个只在 macOS 上跑，2 个要特定的 Python 版本；3.13 上多出的 2 个也是 Python 版本的条件）。JavaScript 的测试 639 个，639 个通过，没有失败，没有跳过。有一个测试在 3.11 的一片里失败过一次，自动检查自己把它单独重跑时通过了：它是一个计时的测试，测的是编译出来的 Rust 性能检查，所在的模块这次工作没有改；这是一条警告，那一片是通过的。行级覆盖在 Node 上的那个测试，在较早的一轮里是红的，这一轮在自动检查自己的机器上通过。<!-- src: STATE.md 23:07 --><br><b>第二份证据，在计算节点上：</b>节点回来之后，负责合并的会话自己那份模块名单在最终提交上跑了一遍：2,366 个通过，3 个失败，跳过 0 个（另有 13,939 个子测试通过；15 分 10 秒）。失败的三个是已知在计算节点上会失败、在自动检查里通过的：一个读内存占用的试渲染测试（在节点上读到 0），和两个连接插件命令的测试。<!-- src: STATE.md 23:18 --></td></tr>
+        <tr><td class="id">只为跑自动检查开的草稿拉取请求，各部分的临时分支</td><td>几个草稿拉取请求和 <code>claude/pn-&lt;部分名&gt;</code> 这些分支只在过程中用。收尾时：只为跑自动检查开的那个草稿拉取请求已经关闭，附了一句说明；各部分的草稿拉取请求显示为已合并或已关闭；远端的 23 个临时分支已经删除，每个分支删除时的头提交都记了下来，提交都还在本地。其中四个分支上有不在最终提交里的提交，本来也不打算进：是被替换掉的草稿和一次试合并（其中一个测试提交在最终提交里，是 <code>b9594ebb</code>）。远端现在只留这次工作的一个分支 <code>claude/product-mode-next</code>。<!-- src: DECISIONS.md D-lead-29; STATE.md 23:10 --></td></tr>
+        <tr><td class="id">这个页面在哪里</td><td><code>https://yukangchen.com/nanolize-product-mode-next/</code>，不用登录就能打开。</td></tr>
+        <tr><td class="id">这个页面暴露了什么</td><td>它是一个单独的 HTML 文件，没有图片，不从别处加载任何东西。里面有：一个私有仓库的分支名、文件的相对路径、函数名、测试名、选项名，提交的编号，拉取请求的编号；各测试项目的规模、用时和花费。里面没有（这个页面自己的地址除外）：任何人的名字或账号，仓库的地址，机器、集群、节点的名字，这台机器上的路径，调度器的账户和队列，任务编号，会话的名字，任何人的反馈原文。测试项目的画面：一张都没有。发布前的核对：用脚本按上面这张清单在整个文件里查过一遍（包括看不见的注释），没有查到。</td></tr>
+        <tr><td class="id">怎么下线</td><td>这个页面单独放在一个公开的仓库里，仓库里只有这一页。在那个仓库的设置里关掉 Pages，或者删掉那个仓库，页面就下线了。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<footer>
+  <p>数字的来源：各部分自己的工作报告；决定记录；主分支和新分支的代码；方案页（第三版）。主分支上的两次对照运行和新分支上的端到端运行是真实的 nanolize 作业，调用了模型；别的数字来自不调用模型的测试、测量和渲染。页面里每个数字后面有一条看不见的注释，写明它出自哪一份记录的哪一节。</p>
+  <p>版本：这是第一个公开的版本，发布于世界协调时 2026-12-15 23:35。还在进行的几次运行结束之后，这一页会更新，更新时在这里加一行。</p>
+</footer>
+
+</div>
+</body>
+</html>
