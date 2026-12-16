@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nanolize 产物模式：两份使用反馈的修改方案</title>
+<meta name="description" content="nanolize 产物模式的修改方案：让渲染时删掉自己的帧的项目和用 Node 驱动的项目用上肉眼一致，并让作者能在自己的沙盒里渲染。只是方案，没有实现。">
+<style>
+/* Layout: one reading column, the same sheet as the other pages of this series. */
+:root {
+  --bg: #f4f6f9; --card: #fcfcfb; --ink: #14171c; --ink-2: #474e5c; --ink-3: #6b7281;
+  --line: #dde1e8; --accent: #2a78d6; --accent-soft: #dfeafa;
+  --good-ink: #0b6b0b; --warn-ink: #7a5200; --crit-ink: #a52727;
+  --good-bg: #e4f5e4; --warn-bg: #fdf1d3; --crit-bg: #fbe3e3; --warn: #fab219;
+  --font-body: Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-head: "Space Grotesk", Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111315; --card: #1a1a19; --ink: #eceef1; --ink-2: #c0c5ce; --ink-3: #959cab;
+    --line: #2f333a; --accent: #5a9cec; --accent-soft: #162c47;
+    --good-ink: #7fd67f; --warn-ink: #f3c458; --crit-ink: #f08d8d;
+    --good-bg: #12301a; --warn-bg: #3a2d0c; --crit-bg: #3b1a1a; --warn: #c98500;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111315; --card: #1a1a19; --ink: #eceef1; --ink-2: #c0c5ce; --ink-3: #959cab;
+  --line: #2f333a; --accent: #5a9cec; --accent-soft: #162c47;
+  --good-ink: #7fd67f; --warn-ink: #f3c458; --crit-ink: #f08d8d;
+  --good-bg: #12301a; --warn-bg: #3a2d0c; --crit-bg: #3b1a1a; --warn: #c98500;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.7; }
+.page { max-width: 1000px; margin: 0 auto; padding-block: 36px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 44px; }
+header { display: flex; flex-direction: column; gap: 12px; }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .04em; color: var(--ink-3); }
+h1 { font-family: var(--font-head); font-weight: 600; font-size: clamp(25px, 4.2vw, 36px); line-height: 1.28; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--font-head); font-weight: 600; font-size: 22px; line-height: 1.3; margin: 0; text-wrap: balance; }
+h3 { font-size: 16px; font-weight: 600; margin: 0; line-height: 1.45; }
+h4 { font-size: 14px; font-weight: 600; margin: 4px 0 0; line-height: 1.45; color: var(--ink-2); }
+p { margin: 0; max-width: 72ch; }
+a { color: var(--accent); }
+.lede { font-size: 16.5px; color: var(--ink-2); max-width: 72ch; }
+code, .mono { font-family: var(--font-mono); font-size: .86em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+section { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; color: var(--ink-2); }
+.meta b { font-weight: 500; color: var(--ink-3); }
+
+.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 500; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+.pill.good { background: var(--good-bg); color: var(--good-ink); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-ink); }
+.pill.crit { background: var(--crit-bg); color: var(--crit-ink); }
+.pill.plain { background: var(--accent-soft); color: var(--ink); }
+.tag { display: inline-block; font-size: 12px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; white-space: nowrap; line-height: 1.6; }
+
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 9px 14px 9px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--ink-3); font-size: 12.5px; white-space: nowrap; vertical-align: bottom; }
+tr:last-child td { border-bottom: 0; }
+td.id { font-family: var(--font-head); font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td small { color: var(--ink-3); font-size: 12px; display: block; margin-top: 3px; line-height: 1.5; }
+.sub { font-size: 13px; color: var(--ink-3); max-width: 80ch; }
+
+ul.plain { margin: 0; padding-left: 1.15em; display: flex; flex-direction: column; gap: 8px; max-width: 76ch; }
+ol.plain { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 8px; max-width: 76ch; }
+
+footer { font-size: 12.5px; color: var(--ink-3); border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+footer p { max-width: 86ch; }
+
+.panel > p { max-width: 82ch; }
+section { scroll-margin-top: 12px; }
+td .pill { margin-bottom: 2px; }
+td small { max-width: 70ch; }
+pre.code { margin: 0; padding: 12px 14px; background: var(--accent-soft); border-radius: 8px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; white-space: pre; max-width: 100%; }
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+table.fixed { table-layout: fixed; }
+table.fixed th { white-space: normal; }
+table.fixed td { min-width: 0 !important; overflow-wrap: anywhere; }
+table.fixed td.id { white-space: normal; }
+table.c2 th:nth-child(1) { width: 24%; } table.c2 th:nth-child(2) { width: 76%; }
+table.c3 { min-width: 760px; } table.c3 th:nth-child(1) { width: 18%; } table.c3 th:nth-child(2) { width: 41%; } table.c3 th:nth-child(3) { width: 41%; }
+table.c3b { min-width: 760px; } table.c3b th:nth-child(1) { width: 26%; } table.c3b th:nth-child(2) { width: 37%; } table.c3b th:nth-child(3) { width: 37%; }
+table.c3t { min-width: 760px; } table.c3t th:nth-child(1) { width: 34%; } table.c3t th:nth-child(2) { width: 66%; }
+table.c4 { min-width: 860px; } table.c4 th:nth-child(1) { width: 16%; } table.c4 th:nth-child(2) { width: 28%; } table.c4 th:nth-child(3) { width: 28%; } table.c4 th:nth-child(4) { width: 28%; }
+table.c4n { min-width: 820px; } table.c4n th:nth-child(1) { width: 5%; } table.c4n th:nth-child(2) { width: 27%; } table.c4n th:nth-child(3) { width: 34%; } table.c4n th:nth-child(4) { width: 34%; }
+table.c4s { min-width: 860px; } table.c4s th:nth-child(1) { width: 12%; } table.c4s th:nth-child(2) { width: 34%; } table.c4s th:nth-child(3) { width: 22%; } table.c4s th:nth-child(4) { width: 32%; }
+table.c5e { min-width: 1080px; } table.c5e th:nth-child(1) { width: 16%; } table.c5e th:nth-child(2) { width: 21%; } table.c5e th:nth-child(3) { width: 21%; } table.c5e th:nth-child(4) { width: 20%; } table.c5e th:nth-child(5) { width: 22%; }
+table.c5f { min-width: 1080px; } table.c5f th:nth-child(1) { width: 4%; } table.c5f th:nth-child(2) { width: 25%; } table.c5f th:nth-child(3) { width: 25%; } table.c5f th:nth-child(4) { width: 21%; } table.c5f th:nth-child(5) { width: 25%; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.two > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ladder { display: flex; flex-direction: column; gap: 8px; }
+.rung { display: grid; grid-template-columns: 9.5em 1fr; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--card); font-size: 13.5px; }
+.rung b { font-family: var(--font-head); }
+.rung .when { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); display: block; }
+.rung.new { border-color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 560px) { .rung { grid-template-columns: 1fr; } }
+
+ul.plain.wide { max-width: none; }
+.nodata { color: var(--ink-3); }
+table.c7r { min-width: 900px; } table.c7r th:nth-child(1) { width: 16%; } table.c7r th:nth-child(2) { width: 11%; } table.c7r th:nth-child(3) { width: 15%; } table.c7r th:nth-child(4) { width: 20%; } table.c7r th:nth-child(5) { width: 15%; } table.c7r th:nth-child(6) { width: 9%; } table.c7r th:nth-child(7) { width: 14%; }
+/* Phone width: a table keeps a readable width and scrolls sideways inside its .scroll wrapper instead of being squeezed into rows several screens tall. Every table of the page stands in a .scroll wrapper. Fixed-layout tables keep the widths of their own class; the cap on the first column is for the two tables without fixed layout. */
+@media (max-width: 720px) {
+  .scroll table { min-width: 860px; }
+  .scroll table.c2 { min-width: 600px; }
+  .scroll table.c3, .scroll table.c3b, .scroll table.c3t { min-width: 760px; }
+  .scroll table.c4n { min-width: 820px; }
+  .scroll table.c5e, .scroll table.c5f { min-width: 1080px; }
+  .scroll table.c7r { min-width: 1040px; }
+  .scroll table:not(.fixed) th:first-child, .scroll table:not(.fixed) td:first-child { max-width: 220px; white-space: normal; }
+}
+
+.draft { border-color: var(--warn); background: var(--warn-bg); color: var(--warn-ink); }
+.draft b { color: inherit; }
+table.c5p { min-width: 860px; } table.c5p th:nth-child(1) { width: 4%; } table.c5p th:nth-child(2) { width: 21%; } table.c5p th:nth-child(3) { width: 26%; } table.c5p th:nth-child(4) { width: 27%; } table.c5p th:nth-child(5) { width: 22%; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <div class="eyebrow">NANOLIZE · 产物模式 · 两份使用反馈 · 修改方案 · 2026-12-16（世界协调时）</div>
+  <h1>让更多“代码生成视频”的项目用上肉眼一致，并让作者能自己渲染：两份使用反馈的修改方案</h1>
+  <p class="lede">这一页是方案，不是实现：没有改任何代码，也没有在两份反馈下面回复。两份反馈都来自在主分支上用产物模式压缩视频项目的使用者。反馈一：要求肉眼一致，四个项目却都被封存成逐帧相同。反馈二：一个用浏览器渲染的项目，五点里的第 1 点（作者自己跑不了渲染）和第 3 点（肉眼一致变成了逐帧相同）按您的话并进这份方案。先给结论和顺序，再给原因、做法、风险、验证和工作量。开始不开始、从哪一步开始，由您定。</p>
+  <div class="meta">
+    <span><b>状态</b> 方案，等您决定；您说开始之前不动代码</span>
+    <span><b>依据</b> 两份调研，各自在计算节点上做了小实验（没有调用模型，没有付费运行），再各由一个没有参与设计的会话专门挑错一遍；关键结论由负责合并的会话对照代码和实验的原始输出核对过</span>
+    <span><b>对照的代码</b> 合并了三处修正的草稿（私有仓库的 PR #119）当时的头</span>
+  </div>
+</header>
+
+<section id="summary">
+  <h2>结论</h2>
+  <div class="panel">
+    <ul class="plain wide">
+      <li><b>两份反馈背后是六个互相独立的原因（下表）。</b>没有一个是“肉眼一致的比较量错了”。五个是 nanolize 认不出这个项目的渲染流程，于是退回逐帧相同；一个是 Codex 作者在自己的沙盒里跑不了渲染。</li>
+      <li><b>推荐分三步做，每一步单独有用、单独可以合并。</b>第一步：成片“先写到别处再挪到位”的项目和用 Node 驱动的项目能封存成肉眼一致，退回逐帧相同时说出真实的原因。第二步：渲染结束时删掉自己的帧的项目（反馈一的四个项目的样子）能封存成肉眼一致。第三步：叫作者之前先查清“作者的沙盒里渲染跑不跑得起来”并如实告诉作者；让 Codex 作者真的能渲染浏览器项目有两条路，小的那条（只有本机回环的网络）在挑错时被找出两个口子，要满足更严的条件才用（第 3 节）。工作量见第 6 节：三步都不是半天的事，第二步最大。</li>
+      <li><b>最要紧的风险是“不该通过的候选通过了”，三步都不动挡住它的那道检查。</b>一个候选要通过，必须同时满足两条：作业拿到的图片在上限之内；它的成片正好是“原版的编码步骤、用原版自己的文件、对这些图片编出来的成片”。新做的东西只决定“老实的候选能不能被量到”，任何一处出错的结果都是退回逐帧相同或者拒绝，不是放行（第 4 节）。</li>
+      <li><b>挑错的那一轮改了方案，也查出三件今天的代码里就有的事，要让您知道</b>（第 4 节）：一，上限管的是编码器读进去的图片，编码命令自己带很强的滤镜时，图片上很小的差别到成片里可以变得很大；二，分两遍编码的项目今天会被封存成肉眼一致，却拒绝每一个改了画面的候选；三，原版自己两次渲染不一样的项目，上限按它自己的差别放宽，没有封顶。三件都不是这两份反馈引起的，都没有动，等您定。</li>
+      <li><b>这份方案不解决的，直说。</b>帧不落成文件、直接经管道交给编码器的项目，仍然是逐帧相同（没有图片可量）。帧放在系统临时目录里的项目，要等后面单独的一步。已经封存成逐帧相同的作业，继续跑也还是逐帧相同：要重新开始一次才会用上新规则。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>六个原因，和各由哪一步解决</h3>
+    <div class="scroll"><table class="fixed c5p">
+      <thead><tr><th></th><th>项目的渲染是什么样</th><th>为什么今天不行</th><th>今天使用者看到的</th><th>哪一步解决</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1</td><td>成片先写到一个临时名字，再挪或者复制到最终的位置</td><td>nanolize 只认“直接写出成片的那一条命令”当编码步骤；挪文件的命令没有读过图片</td><td>封存成逐帧相同，原因写的是 <code>no_pictures</code>（其实有图片）；挪文件的是驱动程序自己时写的是 <code>no_encoder_command</code></td><td><span class="pill good">第一步</span></td></tr>
+        <tr><td class="id">2</td><td>渲染结束时把自己的帧删掉</td><td>图片是渲染结束之后才去项目里找的，那时已经没有了</td><td>逐帧相同，<code>no_pictures</code></td><td><span class="pill good">第二步</span></td></tr>
+        <tr><td class="id">3</td><td>放帧的目录每次渲染名字都不一样（名字里带进程号或随机数）</td><td>后面每一次渲染都按第一次渲染记下的路径找图片</td><td>今天被原因 2 盖住；只修 1 和 2，会变成另一个原因 <code>pictures_unreadable</code></td><td><span class="pill good">第二步</span>（和 2 一起）</td></tr>
+        <tr><td class="id">4</td><td>帧放在项目之外的系统临时目录里</td><td>记录渲染过程的程序不记项目之外的文件</td><td>逐帧相同，<code>no_encoder_command</code> 或者 <code>no_pictures</code></td><td><span class="pill warn">以后</span>；第一步先把原因说对</td></tr>
+        <tr><td class="id">5</td><td>渲染由 Node 驱动（浏览器渲染的项目几乎都是）</td><td>Node 一启动就向内核要一种记录程序跟不了的读写方式（io_uring），不管项目用不用它；整份记录因此作废</td><td>逐帧相同，<code>no_trace</code></td><td><span class="pill good">第一步</span></td></tr>
+        <tr><td class="id">6</td><td>作者是 Codex，渲染要起浏览器或者任何本机服务</td><td>Codex 给作者命令的沙盒不许建任何网络连接，连本机回环也不行；无头浏览器在里面根本起不来</td><td>作者一次也渲染不了，只能盲改，靠作业自己的比较把关</td><td><span class="pill good">第三步</span></td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">反馈一的四个项目：读了其中两个单镜头项目的渲染脚本，都同时有原因 1、2、3；另外两个多镜头项目的脚本没有读，没有验证它们是同一个样子（成片由几段拼起来的项目另有一个原因，见第 3 节的表）。反馈二的项目：它的记录里只说肉眼一致变成了逐帧相同，没有说原因；按我们自己那次浏览器项目的运行，是原因 5，再加上帧的走法（见第 2 节）。</p>
+  </div>
+</section>
+
+<section id="feedback">
+  <h2>1. 两份反馈说的是什么</h2>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th></th><th>使用者遇到的</th><th>这份方案里对应的</th></tr></thead>
+      <tbody>
+        <tr><td class="id">反馈一</td><td>四个用 Blender 渲染的项目，请求里要的是肉眼一致，四个都被封存成逐帧相同，原因写的是“没有图片”。实际上每个项目都渲染出了上千张图片，只是渲染脚本把它们放在一个带进程号的临时目录里，编码完把成片挪到位，再把整个目录删掉。</td><td>原因 1、2、3。第一步让原因的说法变准，第二步让这种项目真的按肉眼一致来比。</td></tr>
+        <tr><td class="id">反馈二，第 1 点</td><td>浏览器渲染的项目，作者的命令没有网络，起不了本机服务，所以作者没法自己把片子渲染出来看；而验证用的沙盒里是有本机回环的。</td><td>原因 6。实测比反馈说的更严：不只是起不了服务，浏览器本身都起不来。第三步。</td></tr>
+        <tr><td class="id">反馈二，第 3 点</td><td>要求肉眼一致，实际按逐帧相同验证，作者因此不敢做任何会让画面有一点点不同的改动。</td><td>原因 5（以及看帧怎么走，可能还有 1、2、4）。第一步。</td></tr>
+        <tr><td class="id">反馈二，第 2、4、5 点</td><td>作者自己重放命令时漏掉了失败的步骤；行级覆盖不包括浏览器里跑的脚本；体积把所有文本文件都算进去。</td><td>不在这份方案里。第 2 点有一小部分在第三步里顺带解决（给作者一个会报告每一步成败的重放命令）。体积的口径您说过先不改。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="causes">
+  <h2>2. 原因和证据</h2>
+  <p>下面每一条都是在计算节点上用很小的项目实测的，用的是 nanolize 自己的记录和选编码步骤的代码；没有调用模型。</p>
+
+  <div class="panel">
+    <h3>肉眼一致今天要求渲染是什么样</h3>
+    <p>肉眼一致量的是“编码器读进去的图片”。为了知道哪一步是编码器、它读了哪些图片，第一次渲染原版时 nanolize 会记录每个进程读写了什么；以后每个候选的成片，都要等于“原版的编码步骤对这个候选自己的图片编出来的成片”。所以今天只有同时满足下面几条的项目才封存成肉眼一致：</p>
+    <ul class="plain">
+      <li>记录是完整的：渲染里没有做记录程序跟不了的事。</li>
+      <li>恰好有一条命令写出了成片，而且成片最后就在那个名字下。</li>
+      <li>这条命令读了渲染先前写出的图片文件，渲染结束时这些图片还在项目里。</li>
+      <li>这条命令重新跑两遍，两遍都编出同一个成片。</li>
+    </ul>
+    <p>任何一条不满足，作业不会失败，而是退回逐帧相同，并写一个原因。两份反馈里的项目，都是在这几条上被挡住的。</p>
+  </div>
+
+  <div class="panel">
+    <h3>反馈一的三个原因</h3>
+    <div class="scroll"><table class="fixed c3">
+      <thead><tr><th>原因</th><th>实测到的</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1，成片被挪到位</td><td>做了四种“帧留着、成片被搬到位”的小项目：挪（两种写法）、复制、再过一遍不重新编码的封装。四种里，编码器自己写出的那个文件和最终的成片，解码出来完全相同。驱动程序自己改名到位的那一种也实测了：今天是 <code>no_encoder_command</code>。</td><td>写出最终那个文件的命令是“挪文件”，它没读图片；真正的编码器写的是临时名字。</td></tr>
+        <tr><td class="id">2，帧被删掉</td><td>帧在编码之后被删的小项目：记录里编码步骤读了 6 张图片，渲染结束时剩 0 张。</td><td>记录程序是事后读日志，渲染进行的时候它什么都做不了；候选的渲染根本不记录。</td></tr>
+        <tr><td class="id">3，目录名每次不同</td><td>同一个脚本，带记录的那次渲染里目录叫“…_7”，不带记录的叫“…_2”；沙盒和机器共用进程号时是随机数。</td><td>这一条是调研里新发现的，反馈里没有。只修前两条，四个项目还是用不上肉眼一致。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">另外还读到一条和这些项目方向相反的新规则：PR #119 第二部分规定“成片和原版相同的候选，也必须把图片留在项目里”。对原版会留图片的项目这是对的；对原版自己就删图片的项目，这条规则要改成“跟着原版做的来”。今天不受影响（这类项目今天封存的是逐帧相同，这条规则用不上），第二步里一起改。</p>
+  </div>
+
+  <div class="panel">
+    <h3>反馈二第 3 点：浏览器项目为什么是逐帧相同</h3>
+    <ul class="plain">
+      <li><b>Node 一启动就要 io_uring。</b>在节点上只跑一个空的 Node 程序（22.6.0 版）：它向内核要了 3 次 io_uring，设不设 Node 自己那个关闭它的环境变量都一样。只要有一次成功，nanolize 就认为记录不完整，整个作业退回逐帧相同，原因 <code>no_trace</code>。所以今天在允许 io_uring 的内核上，任何由 Node 驱动的渲染都用不上肉眼一致，不管它的帧怎么走。</li>
+      <li><b>在记录的那一次渲染里拒绝这个请求，就行了。</b>让记录程序对这个请求回答“没有这个功能”，Node 照常工作。同一个六帧的浏览器小片子，用 nanolize 自己的代码走一遍：从 <code>no_trace</code> 变成选出了编码步骤和 6 张图片。</li>
+      <li><b>浏览器项目另外四种常见的样子，各自被别的原因挡住</b>（都实测过）：浏览器自己的沙盒开着（<code>no_trace</code>，在作业的沙盒里它本来就多余）；帧经管道直接给编码器（<code>no_pictures</code>，这是真的没有图片文件）；帧编码后被删（原因 2）；驱动程序自己把成片改名到位（原因 1 的一种）。</li>
+      <li><b>我们自己那次浏览器项目的运行</b>封存的就是 <code>no_trace</code>。即使修了这一条，它也还是逐帧相同：它的帧是经管道给编码器的。反馈二的项目是哪一种，记录里没有说，没有验证。</li>
+    </ul>
+  </div>
+
+  <div class="panel">
+    <h3>反馈二第 1 点：三种沙盒其实是三样东西</h3>
+    <p>用同一个小探测程序，分别放进 nanolize 给三种角色搭的沙盒里（用的是 nanolize 自己的代码）：</p>
+    <div class="scroll"><table class="fixed c4">
+      <thead><tr><th>能不能做</th><th>验证用的渲染</th><th>Codex 作者的命令</th><th>Claude 作者的命令</th></tr></thead>
+      <tbody>
+        <tr><td class="id">在本机回环上监听、连接</td><td>能（自己的一个回环）</td><td><b>不能</b>：连套接字都建不了</td><td>能，用的是整台机器的回环</td></tr>
+        <tr><td class="id">连到别的机器</td><td>不能</td><td>不能</td><td><b>能</b></td></tr>
+        <tr><td class="id">连到机器上别的进程在回环上开的服务</td><td>不能</td><td>不能</td><td><b>能</b></td></tr>
+        <tr><td class="id">起无头浏览器截一张图</td><td>能，三种加载页面的办法得到的图逐字节相同</td><td><b>浏览器起不来</b>（不管页面怎么加载）</td><td>能</td></tr>
+      </tbody>
+    </table></div>
+    <ul class="plain">
+      <li>所以第 1 点是 Codex 作者的问题。“告诉大家用本地文件或者拦截请求来加载页面、不要起服务”这条路对 Codex 作者没用：浏览器自己和它的子进程之间也要用套接字。</li>
+      <li>Codex（0.166.0 版）自己有办法给出“一个只有本机回环、出不去的网络”：在作业现有的沙盒配置上再加两个选项。实测：能在回环上监听和连接，到不了别的机器，也到不了机器自己的回环；浏览器三种加载办法都能出同一张图。两点要小心：其中一个选项标着“实验性”；只加另一个、不加它，得到的是整台机器的网络（实测）。所以必须每次作业开始时证明一遍，证明不过就用今天的配置。挑错之后，这个证明要比调研原先设计的严得多（第 3 节第三步、第 4 节）。</li>
+      <li><b>一件反馈里没有、但要让您知道的事：</b>Claude 作者的命令今天有整台机器的网络。它的沙盒包的是整个会话，会话要连模型，所以网络是开的；不许联网只是提示词里的一句话。它不妨碍渲染（所以 Claude 作者没有第 1 点的问题），是“给得太多”而不是“给得太少”。这件事不在这份方案里改，列在最后请您定。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="design">
+  <h2>3. 做法：分三步</h2>
+
+  <div class="panel">
+    <h3>做完每一步之后，哪些样子的项目能用上肉眼一致</h3>
+    <div class="scroll"><table class="fixed c4s">
+      <thead><tr><th>渲染的样子</th><th>今天</th><th>第一步之后</th><th>第二步之后</th></tr></thead>
+      <tbody>
+        <tr><td class="id">帧留在项目里，编码器直接写出成片</td><td><span class="pill good">肉眼一致</span></td><td>不变</td><td>不变</td></tr>
+        <tr><td class="id">同上，由 Node 驱动</td><td>逐帧相同，<code>no_trace</code></td><td><span class="pill good">肉眼一致</span></td><td>不变</td></tr>
+        <tr><td class="id">帧留着；成片被挪、复制或者重新封装到位（由一条命令，或者由驱动程序自己改名）</td><td>逐帧相同，原因说的是“没有图片”或者“没有编码命令”</td><td><span class="pill good">肉眼一致</span></td><td>不变</td></tr>
+        <tr><td class="id">帧在编码后被删，放帧的目录名字带进程号（反馈一）</td><td>逐帧相同，<code>no_pictures</code></td><td>逐帧相同，原因改成真话：图片被渲染删掉了</td><td><span class="pill good">肉眼一致</span></td></tr>
+        <tr><td class="id">帧在系统临时目录里</td><td>逐帧相同，原因不准</td><td>逐帧相同，原因改成真话：图片在项目之外</td><td>不变（以后单独一步）</td></tr>
+        <tr><td class="id">成片在编码之后又被重新编码一遍（带滤镜的第二遍）</td><td>逐帧相同，原因不准</td><td>逐帧相同，原因改成真话</td><td>不变</td></tr>
+        <tr><td class="id">声音由另一条命令合进成片；成片由几段片子拼起来</td><td>逐帧相同，原因说的是“没有图片”</td><td>逐帧相同，原因改成真话</td><td>不变</td></tr>
+        <tr><td class="id">帧经管道直接给编码器</td><td>逐帧相同，<code>no_pictures</code>（这是真的）</td><td>不变，加一句建议：把帧写成文件</td><td>不变</td></tr>
+        <tr><td class="id">浏览器自己的沙盒开着</td><td>逐帧相同，<code>no_trace</code></td><td>逐帧相同，写明：在作业的沙盒里把它关掉</td><td>不变</td></tr>
+        <tr><td class="id">分两遍编码（第二遍读第一遍留下的统计文件）</td><td><span class="pill crit">封存成肉眼一致，却拒绝每一个改了画面的候选</span></td><td colspan="2">这是今天就有的事，不属于这两份反馈；第 4 节，等您定</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h3>第一步：两种常见的样子能用上肉眼一致，原因说真话</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>做什么</th><th>怎么做</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="id">成片被挪到位：只重跑编码器，并证明“后面那几步没有改画面”</td><td>从成片往回找到读图片的那条编码命令。比较时只重新跑这一条；另外要求它自己写出的那个文件，和最终位置上的成片，解码出来完全相同（冻结时对原版验证，以后对每个候选验证）。挪、复制、不重新编码的封装都满足；驱动程序自己改名的那种，从记录里“这个文件原来叫什么”接上（记录程序本来就看得到改名，现在没有导出）。</td><td>调研原先的设计是“把从编码器到成片的几条命令原样都重跑一遍”。挑错的那一轮指出：图片和成片之间每多一条命令，都可能把图片上很小的差别放大，而上限只管图片。所以改成只认“不改画面”的搬运；成片又被重新编码一遍的项目仍然是逐帧相同，原因说真话。</td></tr>
+        <tr><td class="id">Node 驱动的渲染：在记录的那次渲染里拒绝 io_uring</td><td>只动带记录的那一次渲染（原版的第一次，和开始前的试渲染）。没有 io_uring 就不能工作的程序，在这次渲染里会失败：那就照今天的办法再记录一次，结果和今天一样。别的渲染都不动。</td><td>由 Node 驱动、帧存成文件并且留着的项目：从逐帧相同变成肉眼一致。挑错的那一轮按 nanolize 现在给记录程序的原话加上这一条，在主线程、8 个线程、派生的子进程、被拆成两行的记录上都试了：每一次请求都被拒绝，也都被正确读出。两处要照它说的做：失败后“再记录一次”要在一份干净的副本里做，而且只在失败确实指向这次拒绝时才做（Node 每次启动都会被拒绝三次，不能只看日志里有没有拒绝）。</td></tr>
+        <tr><td class="id">退回逐帧相同时，说出真实的原因</td><td><code>no_trace</code> 后面写明没跟上的是什么（io_uring、浏览器自己的沙盒、看不到出生的进程）。新增的原因各带一句怎么办：图片被渲染删掉了；图片在项目之外；成片在编码之后又被处理过；成片不是由读图片的那条命令做出来的（声音后合、几段拼接）。这些话出现在开始前的预告、封存的记录、运行页面和结果里。</td><td>反馈一的项目在第二步之前仍是逐帧相同，但第一行会说“图片被渲染删掉了”，而不是“没有图片”。这一项单独做只要 2 到 3 小时，是三步里唯一“一个下午”的事。</td></tr>
+        <tr><td class="id">上限被放宽时，写在显眼的地方</td><td>原版自己两次渲染的图片不一样时，候选的上限是“固定值”和“原版自己差别的 1.5 倍”里大的那个。封存的那一行和运行页面上写明放宽到了固定值的多少倍。</td><td>这一步会把 Node 驱动的项目带进肉眼一致，其中跟着时钟走的浏览器页面，原版自己每次渲染就不一样（第 4 节第三件事）。按帧号一步一步渲染的项目，原版两次渲染相同，上限就是固定值，什么都不变。</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">这一步不加新的进程，不改任何一次渲染的做法（除了记录那一次拒绝 io_uring）；今天已经是肉眼一致的项目先按今天的规则走，得到今天的结果。</p>
+  </div>
+
+  <div class="panel">
+    <h3>第二步：渲染删掉自己的帧的项目（反馈一的样子）</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>做什么</th><th>怎么做</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="id">渲染进行时把图片留一份</td><td>渲染在沙盒里跑的时候，沙盒外面有一个线程盯着方案里写的那几个目录：每出现一张方案要的图片，就在这次渲染自己的、任何命令都看不到的暂存目录里给它再起一个名字（硬链接）。脚本删的是它自己的名字，文件还在。渲染里没有任何东西被替换或者包一层。</td><td>样机实测：不带沙盒连跑 10 次，10 次都留住了全部图片和声音；通过沙盒，在节点上两种进程号模式各跑一次，也都留住了。真的那个还没做：样机留的是目录下的所有文件，不是只留方案要的；它是手工起的沙盒，不是经过 nanolize 自己起沙盒的代码。</td></tr>
+        <tr><td class="id">目录名可以不同</td><td>在第二次渲染时定下“路径里哪一段每次不同”，写进封存的方案。以后一次渲染的图片，就是那个位置上装着方案里的图片的那一个目录里的文件；有两个不同的这样的目录：拒绝；同一批文件有两个名字（目录中途改过名）：算一个；少了哪张图片，按名字说出来。声音这样的其他文件不在候选里找，用的是原版留下的那一份（和今天一样）。</td><td>这一条在挑错之后重写过：原先的写法会拒绝几种老实的做法（目录不删只是带进程号、目录改过一次名、声音放在别处、少一张图片时说不出是哪一张）。</td></tr>
+        <tr><td class="id">不多渲染原版</td><td>图片的参照，取自冻结时本来就要做的第二次渲染（两次成片相同时）或者第二、三次渲染（两次成片有允许范围内的差别时）。</td><td>调研原先要“多渲染一次原版”；挑错指出不需要。代价是：原版自己两次渲染之间的差别，是从更少的几对里读出来的，所以上限只会更严，不会更松。</td></tr>
+        <tr><td class="id">开始前的预告也要懂这种项目</td><td>预告今天只看带记录的那一次渲染，而那一次留不住图片。预告要么在它的第二次渲染里也留图片，要么如实说“留得住图片的话是肉眼一致”。</td><td>挑错找到的缺口：不改的话，预告会说逐帧相同，冻结却封存成肉眼一致。</td></tr>
+        <tr><td class="id">留不住图片时，分三种说</td><td>机器的原因（内核通知用完了、队列溢出、起名字失败）：这次不算，重做；不怪项目也不怪候选。看见了但没来得及留住：对候选说“少了哪几张”，并告诉它原版是把图片留到编码结束之后才删的。项目自己的原因（图片从没出现、找不到那个目录）：对原版是逐帧相同并说明，对候选是不同。</td><td>原先只分两种；挑错指出，一个候选自己提前删图片时，会被当成机器的问题重试两次，然后作业停下来等人，作者却从没被告知。</td></tr>
+        <tr><td class="id">“必须留下图片”的规则跟着原版走，给作者的话相应地改</td><td>原版留图片的项目：候选也必须留（PR #119 的规则）。原版删图片的项目：候选的渲染必须把图片写出来，可以像原版那样删。作者自己想在交之前量一下时：在一份去掉了“清理”那一行的副本里渲染，量留下来的图片。</td><td>要改的句子已经逐句列出来（七句）。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h3>第三步：作者能不能渲染，开始之前查清楚、说清楚（反馈二第 1 点）</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>做什么</th><th>怎么做</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="id">叫作者之前先试一次</td><td>第一个候选通过之后、叫任何作者之前，作业把小的那条声明命令在“作者的命令会得到的那种沙盒”里渲染一次。“跑得了”的意思是：跑完了，输出能解码，而且成片和验证用的沙盒对同一个候选渲染出来的成片相同（两边都是作业自己的，不涉及原版）。失败一次不算，再试一次才说“跑不了”。不调用模型。结果写成一个事件、结果里的一行，并且用一句固定的话告诉每一个作者：试的是哪条命令、在哪种沙盒里、结果是什么。</td><td>不只查网络：任何“验证能跑、作者跑不了”的差别都能查出来（比如作者的沙盒里没有显卡设备）。跑不了的时候告诉作者的是：不要为了让它在你这里能跑去改项目的渲染方式；你的依据是作业自己的比较。挑错之后加严的三处：只看“跑完了”不够（一次渲染可以正常结束而成片是错的）；一次偶然的失败不能让整个作业的作者都被告知“别渲染”；Claude 那一种是在比作者自己更严的地方试的，要照实说。</td></tr>
+        <tr><td class="id">Codex 作者得到只有回环的网络<br><span class="pill warn">条件加严，做不到就不用</span></td><td>那两个选项只在下面几件事都成立时用：试渲染在这个配置下跑通了；证明里除了命令自己的连接，还要经 Codex 给命令的那个代理再问一遍，机器自己的回环和外面的名字都必须被拒绝；作业在命令行上把整套网络策略写死，不留给默认值和配置文件；证明和真的作者会话读同一套配置，配置文件变了要重新证明；并且用一次付费的作者调用，在真的会话里看到被拒绝的请求确实一直被拒绝。任何一件不成立，用今天的配置。</td><td>挑错实测出的两个口子见第 4 节。另外实测：这个配置把代理的地址放进命令的环境，而且对本机地址不设例外，用 curl、Python 自带的客户端或者 wget 去连渲染自己起的本机服务会被拒绝（浏览器不受影响）；再加一个选项可以让本机地址不走代理。只给产物模式的作者；nanolize 别的 Codex 会话不变。</td></tr>
+        <tr><td class="id">一个会报告每一步成败的重放命令</td><td>今天给作者的“重放清单”只是一串命令的参数，作者自己写循环或者管道去跑，循环和管道只返回最后一条的成败。仓库里已经有一个逐步重放、每步报告“跑了／失败／没跑”的引擎，只是没有交给作者。把它做成给作者的一条命令。</td><td>顺带解决反馈二第 2 点里“失败的步骤被吞掉”的那一半。挑错指出交给作者之前要改三处：原版里被信号结束的命令，重放时正常结束会被误报成“跑了”；它会按原版的文件名删掉作者工作区里的文件；它要用到原版渲染时的环境变量，这些值不能原样交给作者（会进提示词）。</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>直说：</b>试渲染和重放命令做完之后，Codex 作者在浏览器项目上仍然渲染不了；变的是它被如实告知，不再白试，也不会为了让渲染在自己这里能跑去改项目。真正让它能渲染有两条路。小的一条是上表的回环网络：改动不大，但它的安全要靠一个比原先设计严得多的证明，还要一次付费的调用来确认。大的一条是下面“以后”里的“由作业替作者渲染”：10 到 14 小时，最稳，对两种作者都管用。我的建议是先做试渲染和重放命令，回环网络按上面的条件试，条件不满足就等大的那一条。</p>
+  </div>
+
+  <div class="panel">
+    <h3>以后，各自单独的一步</h3>
+    <ul class="plain">
+      <li><b>帧在系统临时目录里的项目</b>（原因 4）。要动记录程序的核心和沙盒。只管得到沙盒里那一个临时目录；用别的临时位置或者内存盘的项目仍然是逐帧相同。浏览器的驱动程序常常用系统的函数建临时目录，所以浏览器项目可能比脚本项目更需要它。</li>
+      <li><b>由作业替作者渲染</b>。作者往一个约定的地方放一个请求，作业在验证用的沙盒里渲染作者工作区的当前内容，把结果交回去。这是唯一同时管得了“需要显卡的渲染”“渲染删掉自己的帧时作者量不了”和“Claude 作者不该有网络”的办法，还能让作业确切地控制同时有几个渲染（现在靠给作者的一句话和留出的一次余量）。它最大，也最需要小心（给作者工作区拍快照必须守候选的那套规则）。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="risks">
+  <h2>4. 风险，和每一条怎么排除</h2>
+  <div class="panel">
+    <h3>不该通过的候选通过了</h3>
+    <p>不管图片是从哪里拿到的，把作业拿到的那些文件叫 P。候选通过，当且仅当：P 在上限之内（张数、尺寸、格式也要对）；并且候选的成片，正好是原版的编码步骤、用原版自己留下的其他文件、对 P 编出来的成片。两条读的是同一批字节：都是在渲染的所有进程结束之后，从命令碰不到的地方取的。所以“在哪里拿图片”只影响老实的候选能不能被量到，不能让一个不是这样编出来的成片通过。</p>
+    <p>挑错的那一轮按这一条攻了十种办法（给盯着的人一批好图片、给编码器另一批；图片在编码前后被原地改写；同一个名字写两次；渲染结束后还活着的进程晚写；从沙盒里面去够留下的名字；把挪文件的命令或者编码器换掉；等等），没有一种通过。</p>
+    <p class="sub">一个老实说的限度，今天也有：第二条证明的是“成片是原版编码器对 P 编出来的”，不证明候选自己的脚本真的是用 P 编的。一个候选用别的文件编出了完全相同的成片，它会通过，而它的成片正是保证的那个成片。</p>
+  </div>
+
+  <div class="panel">
+    <h3>今天的代码里就有、这次查出来的三件事</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>事情</th><th>证据（前两件负责合并的会话在节点上按现在的代码重跑过）</th><th>我的建议</th></tr></thead>
+      <tbody>
+        <tr><td class="id">上限管的是图片，不是成片</td><td>一个故意做出来的小项目：编码命令自己带一个“128 以上变全亮、以下变全黑”的滤镜。候选把四分之一画面的红色从 127 改成 128：图片上只用了上限的一半，两条检查都通过；两个成片的帧最多差 116 级，按同样的量法是上限的 127 倍。在反馈一那种项目真实的调色滤镜上量过：图片差 2 级，成片差 2 到 3 级，是温和的。合并之后那次 Blender 运行里也见过同一件事的另一面：图片用了上限的 0.28，解码后的帧是上限的 20 倍（编码器的码率上限放大的），公开页上已经写明“在上限之内不能读成对解码后的帧的保证”。</td><td>这是肉眼一致这一档从一开始的定义（量编码器读进去的图片），不是新出的错，但说明里没有写到“编码命令带强滤镜时会放大”。最少：写进说明，并在封存时的那一行里说清楚量的是什么。更进一步的办法（冻结时量一下编码步骤把差别放大了多少倍，放大得厉害就退回逐帧相同）要单独想清楚，不在这三步里。请您定。</td></tr>
+        <tr><td class="id">分两遍编码的项目：封存成肉眼一致，却拒绝所有改了画面的候选</td><td>第二遍编码读第一遍留下的统计文件；比较时给它的是原版的那一份。一个只在上限内改了画面的候选：图片通过，成片对不上（用它自己的统计文件就对得上）。和 PR #119 第二部分修的那个“悄悄只接受逐帧相同”是同一类。</td><td>不会放过错的候选，只是白白拒绝。最小的改法：这种项目封存成逐帧相同并说出原因（可以并进第一步的“原因说真话”，一两个小时）。请您定要不要并进去。</td></tr>
+        <tr><td class="id">原版自己两次渲染不一样时，上限按它的差别放宽，没有封顶</td><td>这是肉眼一致这一档的设计：候选的上限是固定值和“原版自己两次渲染之差的 1.5 倍”里大的那个。挑错那一轮在节点上用一个跟着时钟走的很小的浏览器页面量了：封存出来的上限是固定值的 5 到 13 倍，取决于冻结时碰巧渲染出的是哪两次（这一项负责合并的会话读了记录，没有重跑）。今天没有一个 Node 驱动的项目会走到这里（它们都是逐帧相同），第一步会把它们带进来。带记录的那次渲染会不会因为慢而把差别再拉大：在那个小页面上没有看到，在慢的页面上没有试。</td><td>并进第一步：上限被放宽时写在封存的那一行和运行页面上（第 3 节）。放宽得很厉害的作业要不要停下来等您看一眼，和第 8 节第 4 条是同一个决定。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h3>每一处改动的风险</h3>
+    <div class="scroll"><table class="fixed c3b">
+      <thead><tr><th>改动</th><th>会出什么错</th><th>怎么排除</th></tr></thead>
+      <tbody>
+        <tr><td class="id">成片被挪到位</td><td>认错了编码命令；后面的步骤其实改了画面</td><td>编码命令重跑两遍都要编出那次渲染的成片（今天的证明）；它自己的文件和最终的成片解码出来必须完全相同，否则不算“搬运”，作业是逐帧相同。</td></tr>
+        <tr><td class="id">拒绝 io_uring</td><td>记录以为自己完整，其实漏了读写</td><td>被拒绝之后程序没有这个功能可用，只能走记录跟得上的路；记录跟着每一个子进程和线程，连记录程序不跟的那种子进程也被同一道过滤挡住（实测）。别的“跟不上”的情况照旧退回逐帧相同。“只要是驱动程序自己用的就不管”这种更省事的办法不安全，不采用。挑错还查出记录程序今天的清单漏了几种较新的挂载方式（用它们把目录挂到别处，记录仍说“都跟上了”；没有由此做出能通过的候选）：和这一项同一次补上。</td></tr>
+        <tr><td class="id">渲染时留图片</td><td>漏了、留了旧的一版、被候选利用</td><td>上面那两条检查；留下的名字放在任何命令都读写不到的地方；不跟随链接，只留普通文件；负责留图片的线程自己出了错，算“没留住”，绝不算“都留住了”。</td></tr>
+        <tr><td class="id">Codex 的回环网络</td><td>选项没起作用，作者得到了整个网络</td><td>挑错实测出两个口子。一，原先设计的证明只查命令自己的连接，不查 Codex 随这个功能给命令的那个代理：Codex 的配置里只要多一行策略，命令就能经代理连到机器自己的回环（那里有别的会话开的服务），而原先的三项证明照样全过。二，用来做证明的那条 Codex 命令和真的作者会话读的不是同一套配置，而且只有程序本身变了才会重新证明。所以用它的条件加严成第三步表里的那几条，任何一条做不到就用今天的配置。作为对照：Claude 作者的命令今天本来就有整台机器的网络。</td></tr>
+        <tr><td class="id">开始前的试渲染</td><td>为了试，在网络开着的地方跑了项目的代码</td><td>给 Claude 那一种沙盒做试渲染时，里面再套一层断网；试渲染受步骤的时间和资源限制；它跑的时候没有作者在跑。</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="panel" id="redteam">
+    <h3>挑错的那一轮还找到了什么</h3>
+    <ul class="plain wide">
+      <li><b>反馈一那部分的设计</b>：21 条。上面已经写进方案的：只认不改画面的搬运（第一步）；驱动程序自己改名的成片；目录名的规则重写；不多渲染原版；预告；留不住图片分三种说；作者怎么自己量。另外几条是调研里写错的事实（记录里步骤之间的“先后”其实是依赖关系，不是时间；“10 次里 10 次”把两个实验说成了一个；钉住原因清单的测试比说的多），和几处实现时要注意的细节（磁盘占用、长时间运行的进程里文件描述符的编号、沙盒重试时暂存目录要清空）。它对工作量的看法比调研大，第 6 节两个数都给。</li>
+      <li><b>自动检查跑不到最要紧的测试</b>：仓库的自动检查里没有装沙盒程序，真实渲染的测试在那里会被跳过而显示成通过。所以留图片的测试要写成不需要沙盒也能跑，其余的以计算节点上的运行为准，并且在拉取请求里写明。</li>
+      <li><b>反馈二那部分的设计</b>：10 条，没有做出不该通过的候选。最重的两条都在 Codex 的回环网络上（上表）。另外几条已经写进方案：调研说“带记录和不带记录的两次渲染不一样，会在冻结时显示成原版不重复”，这句话不对，实际是把上限放宽（上面第三件事）；给作者的那句话在四种情况下会是假的（改成说清楚试的是什么，失败要再试一次，并且要对成片）；重放引擎的三处问题（第三步）；记录程序的清单漏了较新的挂载方式（上表）。“以后”里“由作业替作者渲染”那一步，作业往作者能写的目录里写回答这一侧也要守“不跟随链接”的规则，做的时候再细审。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="verify">
+  <h2>5. 怎么验证</h2>
+  <div class="panel">
+    <ul class="plain wide">
+      <li><b>每一条规则有一个“拿掉它就失败”的测试。</b>调研里已经逐条列出。例如：成片被挪到位的小项目封存成肉眼一致（今天是 <code>no_pictures</code>）；后面一步会改变画面的项目仍是逐帧相同；写了又删的文件被留住而且是最后的内容；留图片的每一种故障都注入一次，结果是上面说的三种之一，没有一种是通过；图片在编码之后被改写的候选被拒绝；一启动就要 io_uring 的小程序在拒绝之后记录完整。</li>
+      <li><b>用我们自己做的同样形状的小项目，不花钱。</b>在测试用的小图片项目上加两种样子：“帧留着、成片被挪到位”（第一步）和“帧和声音放在带进程号的目录里、编码后整个删掉、成片被挪到位”（第二步，就是反馈一的样子）；再加一个不用浏览器、但有浏览器流程三个特点的小项目（一启动就要 io_uring、驱动程序自己写帧、用套接字对接编码器）。在计算节点上跑真实的渲染测试（登录的机器搭不出完整的沙盒，自动检查里没有沙盒程序，节点上的才算数）和带脚本作者的作业测试；再用不调用模型的“开始前试渲染”那条命令在项目副本上走一遍，看预告的验收方式。</li>
+      <li><b>一次真实的运行，由您决定。</b>第一、二步做完之后，在反馈一那种形状的小项目上跑一次真实的作业（规模和我们的小图片项目相当：那几次运行从请求到交付是 9 到 12 分钟），看它封存成肉眼一致并交付。第三步需要一次付费的 Codex 作者调用，确认真的作者会话得到的沙盒和证明的一样。</li>
+      <li><b>两位使用者自己的项目，我们跑不了。</b>反馈一的项目要显卡节点（它的脚本没有显卡就退出），您说过不跑显卡作业；反馈二的项目没有读过。所以“他们的项目会怎样”只能由同形状的小项目推出来，这一点会在交付时写明。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="size">
+  <h2>6. 工作量和顺序</h2>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c4s">
+      <thead><tr><th>步</th><th>包含</th><th>调研的估计（一个会话的小时数）</th><th>挑错那一轮的估计</th></tr></thead>
+      <tbody>
+        <tr><td class="id">第一步</td><td>成片被挪到位；记录时拒绝 io_uring；原因说真话</td><td>8 到 11</td><td>反馈一那部分从 3 到 5 改成 6 到 9，合起来 11 到 15；两个会话并行约一个工作日。只做“原因说真话”：2 到 3</td></tr>
+        <tr><td class="id">第二步</td><td>渲染时留图片；目录名的规则；预告；三种说法；给作者的句子</td><td>8 到 12</td><td>16 到 24；两三个会话并行 8 到 12。大在冻结的流程：今天处处默认“第一次渲染既给出方案、又给出图片”，这种项目里两者分开了，下游十来处都要跟着改</td></tr>
+        <tr><td class="id">第三步</td><td>开始前的试渲染；重放命令；Codex 的回环网络</td><td>8 到 12，另加一次付费的作者调用</td><td>挑错没有另估。按它要加的东西，我自己的估计是 12 到 16，其中回环网络占 4 到 6，并且做不做得成取决于那次付费调用</td></tr>
+        <tr><td class="id">以后</td><td>帧在系统临时目录里；由作业替作者渲染</td><td>5 到 8；10 到 14</td><td>8 到 12（而且只管一个临时目录）；没有另估</td></tr>
+      </tbody>
+    </table></div>
+    <p class="sub">这些小时数都是估计，没有做过，不是量出来的；我建议按右边一栏来打算。每一步是一个拉取请求，每轮自动检查另要约一小时。第一步和第二步改的是同一批文件，适合一个接一个做；第三步改的是另一批文件（Codex 的沙盒配置、作者的启动），可以和第二步同时由另一个会话做。</p>
+    <p class="sub">真实运行里多出来的时间（只对原来会退回逐帧相同、现在变成肉眼一致的项目）：每次参照渲染打一次图片包（1,440 张图片约 108 到 170 秒）并把编码命令重跑两遍；每个候选的比较打一次包、量一次、把编码命令重跑一遍。留下的图片在比较做完之前一直占着磁盘（1920×1080 的 1,440 张，图片包约 5 GiB，图片文件另算）。反馈一的项目一次渲染要多久、它的编码器在 1,440 张图片上要多久：没有验证。</p>
+  </div>
+</section>
+
+<section id="unknown">
+  <h2>7. 没能确定的</h2>
+  <div class="panel">
+    <ul class="plain wide">
+      <li>反馈一另外两个多镜头项目的脚本没有读；它们是不是同一个样子，没有验证。</li>
+      <li>反馈一的编码器在完整尺寸上重跑两遍是不是编出同一个成片（多线程的 x264）。这由冻结时的证明决定；不是的话，作业是逐帧相同，原因 <code>encoder_not_repeatable</code>，这份方案的任何一步都帮不上。</li>
+      <li>记录一次 1,440 帧的完整渲染要多久、日志会不会超过限制。只量过很小的渲染；我们那次浏览器项目的记录是慢了大约五倍。</li>
+      <li>反馈二的作者是不是 Codex，它的项目的帧是怎么走的。记录里没有说。</li>
+      <li>别的版本的 Node 是不是也在启动时要 io_uring；别的内核、别的文件系统上“盯着目录”的通知够不够用。只量了这一套机器。</li>
+      <li>别的版本的 Codex 里那个实验性功能是什么行为。只量了 0.166.0。</li>
+      <li>渲染作为批处理发到别的节点上跑时，那个节点上的代码会不会比发起的机器旧（旧代码看不懂新方案）。只是读代码时想到的问题，没有查。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="decide">
+  <h2>8. 请您定的</h2>
+  <div class="panel">
+    <div class="scroll"><table class="fixed c4n">
+      <thead><tr><th></th><th>要定的事</th><th>我的建议</th><th>不这样做的话</th></tr></thead>
+      <tbody>
+        <tr><td class="id">1</td><td>开始不开始，从哪一步开始</td><td>PR #119 交出之后开始第一步；第一步合并后第二步和第三步同时做。</td><td>只想先解决反馈一：第一步加第二步。只想先解决反馈二：第一步加第三步。只想先让原因说真话：2 到 3 小时的一个小拉取请求。</td></tr>
+        <tr><td class="id">2</td><td>“上限管的是图片，不是成片”（第 4 节）</td><td>现在先写进说明和封存时的那一行（并进第一步）。要不要在冻结时量“编码步骤把差别放大了多少”，我另写一小份方案给您。</td><td>不写：使用者会把“在上限之内”读成对成片的保证。</td></tr>
+        <tr><td class="id">3</td><td>分两遍编码的项目（第 4 节）</td><td>并进第一步：封存成逐帧相同并说出原因。</td><td>不动：这种项目今天显示肉眼一致，实际只接受逐帧相同的候选，不会放过错的，只是白花作者的调用。</td></tr>
+        <tr><td class="id">4</td><td>要求肉眼一致、却只能封存成逐帧相同时，作业是照常继续还是停下来等您</td><td>照常继续（和今天一样），但把原因说准（第一步）。想要“严格”的写法以后可以加：很小。</td><td>加一个严格的写法：封存的方式和要求的不一样时，作业停下来等所有者。</td></tr>
+        <tr><td class="id">5</td><td>第三步里那一次付费的 Codex 作者调用</td><td>做第三步时由您启动或者由您说可以。没有它，回环网络那一项不启用。</td><td>第三步只做试渲染和重放命令；Codex 作者能不能渲染浏览器项目，等“由作业替作者渲染”。</td></tr>
+        <tr><td class="id">6</td><td>Claude 作者的命令有整台机器的网络（第 2 节）</td><td>不在这份方案里改。它是所有 Claude 作者的行为，值得单独决定；“由作业替作者渲染”做了之后可以把作者命令的网络关掉。</td><td>现在就单独开一件事来查怎么给每条命令断网（需要一次付费的会话来验证办法）。</td></tr>
+        <tr><td class="id">7</td><td>要不要现在把变通办法告诉两位使用者</td><td>您来定；我不在反馈下面回复。可以说的是：帧放在项目里一个固定名字的目录并且留着、编码器直接写到最终的文件名，这样的项目按今天的规则应当能封存成肉眼一致（由 Node 驱动的除外，那要等第一步）；已经封存的作业要重新开始一次。没有在他们的项目上验证。</td><td></td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<footer>
+  <p>这一页不含：使用者的名字和账号、反馈的地址和原文、他们的项目和分支的名字、机器和路径的名字。数字和结论来自两份调研记录和两份挑错记录，都在工作目录里。</p>
+  <p>写于世界协调时 2026-12-16 09:39。</p>
+</footer>
+
+</div>
+</body>
+</html>
